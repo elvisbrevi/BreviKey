@@ -100,6 +100,17 @@ enum Cmd {
         url: String,
         #[arg(long, default_value = "read-write")]
         scope: Scope,
+        /// Client ID de un Service Token de Cloudflare Access (opcional).
+        #[arg(long, env = "CF_ACCESS_CLIENT_ID", requires = "cf_access_secret")]
+        cf_access_id: Option<String>,
+        /// Client Secret del Service Token de Cloudflare Access (opcional).
+        #[arg(
+            long,
+            env = "CF_ACCESS_CLIENT_SECRET",
+            hide_env_values = true,
+            requires = "cf_access_id"
+        )]
+        cf_access_secret: Option<String>,
     },
     /// Inicia el servidor MCP por HTTP para agentes en otras máquinas.
     Serve {
@@ -484,13 +495,30 @@ fn run() -> Result<()> {
                 }
             }
         }
-        Cmd::Connect { name, url, scope } => {
+        Cmd::Connect {
+            name,
+            url,
+            scope,
+            cf_access_id,
+            cf_access_secret,
+        } => {
             let mut v = open()?;
             let (info, plain) = v.create_token(&name, scope)?;
             let mcp_url = format!("{}/mcp", url.trim_end_matches('/').trim_end_matches("/mcp"));
+            let mut headers = vec![("Authorization".to_string(), format!("Bearer {plain}"))];
+            if let (Some(id), Some(secret)) = (cf_access_id, cf_access_secret) {
+                headers.push(("CF-Access-Client-Id".into(), id));
+                headers.push(("CF-Access-Client-Secret".into(), secret));
+            }
+            let header_map: serde_json::Map<String, serde_json::Value> =
+                headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
             let cfg = json!({"mcpServers": {"brevikey": {
-                "type": "http", "url": mcp_url, "headers": {"Authorization": format!("Bearer {plain}")}
+                "type": "http", "url": mcp_url, "headers": header_map
             }}});
+            let header_flags: String = headers
+                .iter()
+                .map(|(k, v)| format!(" --header \"{k}: {v}\""))
+                .collect();
             if j {
                 print_json(
                     &json!({"ok": true, "token": plain, "info": info, "url": mcp_url, "config": cfg}),
@@ -501,7 +529,7 @@ fn run() -> Result<()> {
                     info.name, info.scope
                 );
                 println!("Claude Code (en la otra máquina):\n");
-                println!("  claude mcp add --transport http brevikey {mcp_url} --header \"Authorization: Bearer {plain}\"\n");
+                println!("  claude mcp add --transport http brevikey {mcp_url}{header_flags}\n");
                 println!("Configuración JSON genérica (Cursor, Claude Desktop, etc.):\n");
                 println!("{}\n", serde_json::to_string_pretty(&cfg)?);
                 println!("Recuerda tener `brevikey serve` corriendo en esta máquina y accesible desde la otra.");

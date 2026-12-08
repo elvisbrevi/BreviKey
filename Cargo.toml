@@ -8,7 +8,6 @@ default-members = ["crates/brevikey-core", "crates/brevikey-cli"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/elvisbrevi/BreviKey"
 
 [workspace.dependencies]
 brevikey-core = { path = "crates/brevikey-core" }
