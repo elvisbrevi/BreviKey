@@ -2,6 +2,7 @@
 //! en otras máquinas, y stdio para agentes locales.
 
 use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::{
@@ -12,7 +13,7 @@ use axum::{
     routing::{get, post},
     Json, Router,
 };
-use brevikey_core::Scope;
+use brevikey_core::{backup::BackupClient, Scope, Vault};
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -156,6 +157,63 @@ async fn shutdown_signal() {
     }
 }
 
+/// Sube un respaldo cada `every` si la bóveda cambió desde el último. Los
+/// errores se avisan y se reintenta en la siguiente vuelta.
+pub async fn auto_backup(vault: Arc<Mutex<Vault>>, every: Duration) {
+    // Se parte del estado al arrancar: reiniciar el servidor no sube un respaldo idéntico.
+    let mut last = {
+        let v = vault.clone();
+        tokio::task::spawn_blocking(move || v.lock().ok()?.encrypted_bytes().ok())
+            .await
+            .ok()
+            .flatten()
+    };
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    loop {
+        tick.tick().await;
+        let vault = vault.clone();
+        let prev = last.take();
+        let res = tokio::task::spawn_blocking(move || backup_if_changed(&vault, prev)).await;
+        if let Ok((bytes, res)) = res {
+            match res {
+                Ok(Some(key)) => eprintln!("respaldo automático subido: {key}"),
+                Ok(None) => {}
+                Err(e) => eprintln!("respaldo automático falló: {e}"),
+            }
+            last = bytes;
+        }
+    }
+}
+
+/// Devuelve los bytes actuales (para comparar la próxima vez) y la clave subida,
+/// o `None` si no hay respaldo configurado o no hubo cambios.
+fn backup_if_changed(
+    vault: &Mutex<Vault>,
+    prev: Option<Vec<u8>>,
+) -> (Option<Vec<u8>>, brevikey_core::Result<Option<String>>) {
+    let (cfg, bytes) = {
+        let mut v = vault.lock().unwrap_or_else(|p| p.into_inner());
+        match v
+            .backup_config()
+            .and_then(|c| Ok((c, v.encrypted_bytes()?)))
+        {
+            Ok(x) => x,
+            Err(e) => return (prev, Err(e)),
+        }
+    };
+    let Some(cfg) = cfg else {
+        return (None, Ok(None));
+    };
+    if prev.as_ref() == Some(&bytes) {
+        return (Some(bytes), Ok(None));
+    }
+    let res = BackupClient::new(&cfg).and_then(|c| c.upload(&bytes));
+    match res {
+        Ok(key) => (Some(bytes), Ok(Some(key))),
+        Err(e) => (prev, Err(e)),
+    }
+}
+
 /// MCP por stdio: un mensaje JSON por línea. Tiene permisos completos porque
 /// lo lanza el propio usuario en su máquina.
 pub async fn serve_stdio(handler: McpHandler) -> anyhow::Result<()> {
@@ -219,6 +277,34 @@ mod tests {
         )
     }
 
+    #[test]
+    fn auto_backup_skips_unconfigured_and_unchanged() {
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::init_with_kdf(
+            &dir.path().join("v.bkv"),
+            "pw",
+            KdfParams::new_insecure_for_tests(),
+        )
+        .unwrap();
+        let vault = Mutex::new(v);
+        let (bytes, r) = backup_if_changed(&vault, None);
+        assert!(bytes.is_none() && matches!(r, Ok(None)));
+
+        let cfg = brevikey_core::BackupConfig::CloudflareR2 {
+            account_id: "a".into(),
+            bucket: "b".into(),
+            access_key_id: "k".into(),
+            secret_access_key: "s".into(),
+            prefix: "p/".into(),
+        };
+        vault.lock().unwrap().set_backup_config(Some(cfg)).unwrap();
+        let current = vault.lock().unwrap().encrypted_bytes().unwrap();
+        // Sin cambios no sube nada (y por eso no toca la red).
+        let (bytes, r) = backup_if_changed(&vault, Some(current.clone()));
+        assert_eq!(bytes, Some(current));
+        assert!(matches!(r, Ok(None)));
+    }
+
     #[tokio::test]
     async fn http_auth_and_tools() {
         let dir = tempfile::tempdir().unwrap();
@@ -230,8 +316,10 @@ mod tests {
         .unwrap();
         let (_, ro) = v.create_token("ro", Scope::Read).unwrap();
         let (_, rw) = v.create_token("rw", Scope::ReadWrite).unwrap();
+        let handler = McpHandler::new(v);
+        let vault = handler.vault.clone();
         let app = router(AppState {
-            handler: McpHandler::new(v),
+            handler: handler.clone(),
             allow_browser_origins: false,
         });
 
@@ -240,9 +328,14 @@ mod tests {
             send(&app, None, false, list.clone()).await.0,
             StatusCode::UNAUTHORIZED
         );
+        let t = std::time::Instant::now();
         assert_eq!(
             send(&app, Some("bk_malo"), false, list.clone()).await.0,
             StatusCode::UNAUTHORIZED
+        );
+        assert!(
+            t.elapsed() >= Duration::from_millis(500),
+            "sin retardo ante token inválido"
         );
         assert_eq!(
             send(&app, Some(&rw), true, list.clone()).await.0,
@@ -261,8 +354,33 @@ mod tests {
             StatusCode::ACCEPTED
         );
 
-        let add = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_secret","arguments":{"name":"DB","value":"x"}}});
+        let add = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_secret","arguments":{"name":"DB","value":"valor-db"}}});
+        let (_, b) = send(&app, Some(&ro), false, add.clone()).await;
+        assert_eq!(
+            b["result"]["isError"], true,
+            "un token de lectura no debe escribir"
+        );
         let (_, b) = send(&app, Some(&rw), false, add).await;
         assert_eq!(b["result"]["isError"], false);
+
+        let get = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_secret","arguments":{"name":"DB"}}});
+        let (_, b) = send(&app, Some(&ro), false, get.clone()).await;
+        assert_eq!(b["result"]["isError"], false);
+        let got: Value =
+            serde_json::from_str(b["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(got["value"], "valor-db");
+
+        vault.lock().unwrap().revoke_token("rw").unwrap();
+        assert_eq!(
+            send(&app, Some(&rw), false, get.clone()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+
+        // Con --allow-browser-origins se acepta Origin.
+        let open = router(AppState {
+            handler,
+            allow_browser_origins: true,
+        });
+        assert_eq!(send(&open, Some(&ro), true, get).await.0, StatusCode::OK);
     }
 }

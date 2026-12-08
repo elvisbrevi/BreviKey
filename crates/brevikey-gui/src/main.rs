@@ -28,6 +28,7 @@ enum Pane {
     Edit,
     New,
     Backup,
+    Password,
     Cloud,
 }
 
@@ -52,7 +53,13 @@ struct BreviKeyApp {
     f_desc: Entity<InputState>,
     f_value: Entity<TextareaState>,
 
-    // Respaldo.
+    // Cambio de contraseña maestra.
+    pw_old: Entity<InputState>,
+    pw_new: Entity<InputState>,
+    pw_confirm: Entity<InputState>,
+
+    // Respaldo. Con `b_s3`, `b_account` guarda la región de AWS.
+    b_s3: bool,
     b_account: Entity<InputState>,
     b_bucket: Entity<InputState>,
     b_key: Entity<InputState>,
@@ -124,7 +131,16 @@ impl BreviKeyApp {
             f_name: input(window, cx, "NOMBRE_UNICO", false),
             f_desc: input(window, cx, "Descripción: qué es y para qué sirve", false),
             f_value,
-            b_account: input(window, cx, "Account ID de Cloudflare", false),
+            pw_old: input(window, cx, "Contraseña actual", true),
+            pw_new: input(window, cx, "Nueva contraseña", true),
+            pw_confirm: input(window, cx, "Repite la nueva contraseña", true),
+            b_s3: false,
+            b_account: input(
+                window,
+                cx,
+                "Account ID de Cloudflare o región de AWS",
+                false,
+            ),
             b_bucket: input(window, cx, "Bucket", false),
             b_key: input(window, cx, "Access Key ID", false),
             b_secret: input(window, cx, "Secret Access Key", true),
@@ -190,11 +206,6 @@ impl BreviKeyApp {
                 cx.notify();
                 return;
             }
-            if pw.chars().count() < 8 {
-                self.set_status("Usa al menos 8 caracteres", true);
-                cx.notify();
-                return;
-            }
             Vault::init(&self.path, &pw)
         } else {
             Vault::unlock(&self.path, &pw)
@@ -237,8 +248,10 @@ impl BreviKeyApp {
         self.pane = Pane::Empty;
         self.screen = Screen::Locked;
         self.clear_form(window, cx);
-        self.b_secret
-            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.b_s3 = false;
+        for s in [&self.b_secret, &self.pw_old, &self.pw_new, &self.pw_confirm] {
+            s.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         self.password.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
     }
@@ -399,14 +412,40 @@ impl BreviKeyApp {
     fn load_backup_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.vault.as_mut() else { return };
         let r = v.backup_config();
-        if let Some(Some(BackupConfig::CloudflareR2 {
-            account_id,
-            bucket,
-            access_key_id,
-            secret_access_key,
-            prefix,
-        })) = self.report(r)
+        let (s3, account_id, bucket, access_key_id, secret_access_key, prefix) =
+            match self.report(r) {
+                Some(Some(BackupConfig::CloudflareR2 {
+                    account_id,
+                    bucket,
+                    access_key_id,
+                    secret_access_key,
+                    prefix,
+                })) => (
+                    false,
+                    account_id,
+                    bucket,
+                    access_key_id,
+                    secret_access_key,
+                    prefix,
+                ),
+                Some(Some(BackupConfig::AwsS3 {
+                    region,
+                    bucket,
+                    access_key_id,
+                    secret_access_key,
+                    prefix,
+                })) => (
+                    true,
+                    region,
+                    bucket,
+                    access_key_id,
+                    secret_access_key,
+                    prefix,
+                ),
+                _ => return,
+            };
         {
+            self.b_s3 = s3;
             self.b_account
                 .update(cx, |s, cx| s.set_value(account_id, window, cx));
             self.b_bucket
@@ -423,37 +462,88 @@ impl BreviKeyApp {
     fn backup_form(&self, cx: &App) -> BackupConfig {
         let val = |e: &Entity<InputState>| e.read(cx).value().trim().to_string();
         let prefix = val(&self.b_prefix);
-        BackupConfig::CloudflareR2 {
-            account_id: val(&self.b_account),
-            bucket: val(&self.b_bucket),
-            access_key_id: val(&self.b_key),
-            secret_access_key: val(&self.b_secret),
-            prefix: if prefix.is_empty() {
-                brevikey_core::default_prefix()
-            } else {
-                prefix
-            },
+        let prefix = if prefix.is_empty() {
+            brevikey_core::default_prefix()
+        } else {
+            prefix
+        };
+        if self.b_s3 {
+            BackupConfig::AwsS3 {
+                region: val(&self.b_account),
+                bucket: val(&self.b_bucket),
+                access_key_id: val(&self.b_key),
+                secret_access_key: val(&self.b_secret),
+                prefix,
+            }
+        } else {
+            BackupConfig::CloudflareR2 {
+                account_id: val(&self.b_account),
+                bucket: val(&self.b_bucket),
+                access_key_id: val(&self.b_key),
+                secret_access_key: val(&self.b_secret),
+                prefix,
+            }
         }
+    }
+
+    /// Al cambiar de proveedor se vacían los campos: las credenciales de uno no sirven en el otro.
+    fn set_provider(&mut self, s3: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.b_s3 != s3 {
+            self.b_s3 = s3;
+            for s in [&self.b_account, &self.b_bucket, &self.b_key, &self.b_secret] {
+                s.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let val = |e: &Entity<InputState>| zeroize::Zeroizing::new(e.read(cx).value().to_string());
+        let (old, new, confirm) = (val(&self.pw_old), val(&self.pw_new), val(&self.pw_confirm));
+        // La contraseña actual y el largo mínimo los valida el núcleo.
+        if *new != *confirm {
+            self.set_status("Las contraseñas nuevas no coinciden", true);
+            cx.notify();
+            return;
+        }
+        let Some(v) = self.vault.as_mut() else { return };
+        let r = v.change_password(&old, &new);
+        if self.report(r).is_some() {
+            self.master = new;
+            for s in [&self.pw_old, &self.pw_new, &self.pw_confirm] {
+                s.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+            self.set_status(
+                "Contraseña cambiada. Los respaldos anteriores siguen usando la contraseña antigua.",
+                false,
+            );
+        }
+        cx.notify();
     }
 
     fn save_backup_config(&mut self, cx: &mut Context<Self>) -> bool {
         let cfg = self.backup_form(cx);
-        if let BackupConfig::CloudflareR2 {
-            account_id,
+        let (BackupConfig::CloudflareR2 {
+            account_id: a,
             bucket,
             access_key_id,
             secret_access_key,
             ..
-        } = &cfg
+        }
+        | BackupConfig::AwsS3 {
+            region: a,
+            bucket,
+            access_key_id,
+            secret_access_key,
+            ..
+        }) = &cfg;
+        if [a, bucket, access_key_id, secret_access_key]
+            .iter()
+            .any(|s| s.is_empty())
         {
-            if [account_id, bucket, access_key_id, secret_access_key]
-                .iter()
-                .any(|s| s.is_empty())
-            {
-                self.set_status("Completa todos los campos de R2", true);
-                cx.notify();
-                return false;
-            }
+            self.set_status("Completa todos los campos del respaldo", true);
+            cx.notify();
+            return false;
         }
         let Some(v) = self.vault.as_mut() else {
             return false;
@@ -644,7 +734,10 @@ impl BreviKeyApp {
                     Ok(res) => {
                         let saved = this.vault.as_mut().map(|v| {
                             v.set_cloud_setup(Some(res.cloud.clone()))?;
-                            if let Some(b) = res.backup.clone() {
+                            // No pisar un respaldo en AWS S3 que el usuario ya eligió.
+                            let keep_s3 =
+                                matches!(v.backup_config()?, Some(BackupConfig::AwsS3 { .. }));
+                            if let Some(b) = res.backup.clone().filter(|_| !keep_s3) {
                                 v.set_backup_config(Some(b))?;
                             }
                             Ok::<_, brevikey_core::Error>(())
@@ -1030,7 +1123,8 @@ impl BreviKeyApp {
             })
             .map(|e| {
                 let id = e.id.clone();
-                let active = self.selected.as_deref() == Some(&e.id) && self.pane != Pane::Backup;
+                let active = self.selected.as_deref() == Some(&e.id)
+                    && !matches!(self.pane, Pane::Backup | Pane::Password);
                 div()
                     .id(SharedString::from(format!("entry-{}", e.id)))
                     .v_flex()
@@ -1132,6 +1226,16 @@ impl BreviKeyApp {
                         this.pane = Pane::Backup;
                         this.status = None;
                         this.confirm_restore = false;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("password")
+                    .ghost()
+                    .label("Cambiar contraseña maestra")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pane = Pane::Password;
+                        this.status = None;
                         cx.notify();
                     })),
             )
@@ -1302,10 +1406,26 @@ impl BreviKeyApp {
                 div()
                     .flex()
                     .gap_2()
-                    .child(Button::new("p-r2").primary().label("Cloudflare R2"))
-                    .child(Button::new("p-s3").outline().disabled(true).label("AWS S3 · próximamente")),
+                    .child(
+                        Button::new("p-r2")
+                            .when(!self.b_s3, |b| b.primary())
+                            .when(self.b_s3, |b| b.outline())
+                            .label("Cloudflare R2")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_provider(false, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("p-s3")
+                            .when(self.b_s3, |b| b.primary())
+                            .when(!self.b_s3, |b| b.outline())
+                            .label("AWS S3")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_provider(true, window, cx)
+                            })),
+                    ),
             )
-            .child(Self::field("Account ID", cx))
+            .child(Self::field(if self.b_s3 { "Región (p. ej. us-east-1)" } else { "Account ID" }, cx))
             .child(Input::new(&self.b_account))
             .child(Self::field("Bucket", cx))
             .child(Input::new(&self.b_bucket))
@@ -1346,6 +1466,39 @@ impl BreviKeyApp {
             .into_any_element()
     }
 
+    fn render_password(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        div()
+            .v_flex()
+            .gap_3()
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Contraseña maestra"),
+            )
+            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                "Vuelve a cifrar la clave de la bóveda. Tus textos y tokens de agente no cambian.",
+            ))
+            .child(Self::field("Contraseña actual", cx))
+            .child(Input::new(&self.pw_old).mask_toggle())
+            .child(Self::field("Nueva contraseña", cx))
+            .child(Input::new(&self.pw_new).mask_toggle())
+            .child(Self::field("Repite la nueva contraseña", cx))
+            .child(Input::new(&self.pw_confirm).mask_toggle())
+            .child(
+                div().flex().child(
+                    Button::new("pw-save")
+                        .primary()
+                        .label("Cambiar contraseña")
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.change_password(window, cx)),
+                        ),
+                ),
+            )
+            .into_any_element()
+    }
+
     fn render_unlocked(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let content = match self.pane {
@@ -1364,6 +1517,7 @@ impl BreviKeyApp {
             Pane::View => self.render_view(cx),
             Pane::Edit | Pane::New => self.render_form(cx),
             Pane::Backup => self.render_backup(cx),
+            Pane::Password => self.render_password(cx),
             Pane::Cloud => self.render_cloud(cx),
         };
         div()

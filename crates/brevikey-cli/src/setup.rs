@@ -6,7 +6,7 @@ use std::process::Child;
 
 use anyhow::{bail, Context, Result};
 use brevikey_core::cloudflare::{self, CfApi, CloudSetup, SetupOptions, Zone};
-use brevikey_core::{cloudflared, TokenInfo, Vault};
+use brevikey_core::{cloudflared, BackupConfig, TokenInfo, Vault};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -182,7 +182,11 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     };
     let res = api.run_setup(&opts, |m| eprintln!("  • {m}"))?;
     vault.set_cloud_setup(Some(res.cloud.clone()))?;
-    if let Some(b) = res.backup {
+    let keep_s3 = matches!(vault.backup_config()?, Some(BackupConfig::AwsS3 { .. }));
+    if keep_s3 {
+        eprintln!("  • Se mantiene tu respaldo en AWS S3 (el bucket R2 queda creado sin usar)");
+    }
+    if let Some(b) = res.backup.filter(|_| !keep_s3) {
         vault.set_backup_config(Some(b.clone()))?;
         eprintln!("  • Respaldo en R2 configurado");
         match brevikey_core::backup::BackupClient::new(&b)

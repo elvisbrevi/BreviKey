@@ -1,8 +1,7 @@
 //! Respaldos en almacenamiento en la nube.
 //!
 //! Se sube el archivo de la bóveda **ya cifrado**; el proveedor nunca ve los
-//! datos en claro. Hoy se soporta Cloudflare R2 (API compatible con S3).
-//! AWS S3 está marcado como "próximamente".
+//! datos en claro. Se soportan Cloudflare R2 y AWS S3 (misma API).
 
 use std::time::Duration;
 
@@ -25,7 +24,7 @@ pub struct BackupObject {
 /// Proveedores que muestra la interfaz.
 pub const PROVIDERS: &[(&str, &str, bool)] = &[
     ("cloudflare_r2", "Cloudflare R2", true),
-    ("aws_s3", "AWS S3 (próximamente)", false),
+    ("aws_s3", "AWS S3", true),
 ];
 
 pub struct BackupClient {
@@ -40,33 +39,67 @@ fn err(e: impl std::fmt::Display) -> Error {
 
 impl BackupClient {
     pub fn new(cfg: &BackupConfig) -> Result<Self> {
-        match cfg {
+        let (endpoint, style, region, bucket, key_id, secret, prefix) = match cfg {
             BackupConfig::CloudflareR2 {
                 account_id,
                 bucket,
                 access_key_id,
                 secret_access_key,
                 prefix,
-            } => {
-                let endpoint = std::env::var("BREVIKEY_R2_ENDPOINT")
-                    .unwrap_or_else(|_| format!("https://{account_id}.r2.cloudflarestorage.com"));
-                let endpoint = endpoint.parse().map_err(err)?;
-                let bucket =
-                    Bucket::new(endpoint, UrlStyle::Path, bucket.clone(), "auto").map_err(err)?;
-                let mut prefix = prefix.clone();
-                if !prefix.is_empty() && !prefix.ends_with('/') {
-                    prefix.push('/');
-                }
-                Ok(Self {
+            } => (
+                std::env::var("BREVIKEY_R2_ENDPOINT")
+                    .unwrap_or_else(|_| format!("https://{account_id}.r2.cloudflarestorage.com")),
+                UrlStyle::Path,
+                "auto",
+                bucket,
+                access_key_id,
+                secret_access_key,
+                prefix,
+            ),
+            BackupConfig::AwsS3 {
+                region,
+                bucket,
+                access_key_id,
+                secret_access_key,
+                prefix,
+            } => match std::env::var("BREVIKEY_S3_ENDPOINT") {
+                Ok(e) => (
+                    e,
+                    UrlStyle::Path,
+                    region.as_str(),
                     bucket,
-                    creds: Credentials::new(access_key_id, secret_access_key),
+                    access_key_id,
+                    secret_access_key,
                     prefix,
-                })
-            }
-            BackupConfig::AwsS3 => Err(Error::Backup(
-                "AWS S3 estará disponible próximamente".into(),
-            )),
+                ),
+                // Los buckets con puntos rompen el certificado en estilo virtual-host.
+                Err(_) => (
+                    format!("https://s3.{region}.amazonaws.com"),
+                    if bucket.contains('.') {
+                        UrlStyle::Path
+                    } else {
+                        UrlStyle::VirtualHost
+                    },
+                    region.as_str(),
+                    bucket,
+                    access_key_id,
+                    secret_access_key,
+                    prefix,
+                ),
+            },
+        };
+        let endpoint = endpoint.parse().map_err(err)?;
+        let bucket =
+            Bucket::new(endpoint, style, bucket.clone(), region.to_string()).map_err(err)?;
+        let mut prefix = prefix.clone();
+        if !prefix.is_empty() && !prefix.ends_with('/') {
+            prefix.push('/');
         }
+        Ok(Self {
+            bucket,
+            creds: Credentials::new(key_id, secret),
+            prefix,
+        })
     }
 
     fn agent() -> ureq::Agent {

@@ -1,0 +1,52 @@
+name: Release
+
+# Publica binarios de `brevikey` y `brevikey-gui` al subir una etiqueta v*,
+# p. ej. `git tag v0.1.0 && git push origin v0.1.0`.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-x86_64 }
+          - { os: macos-latest, name: macos-arm64 }
+          - { os: windows-latest, name: windows-x86_64 }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev
+      - run: cargo build --release --locked -p brevikey-cli -p brevikey-gui
+      - name: Empaquetar
+        shell: bash
+        run: |
+          ext=""; [ "$RUNNER_OS" = Windows ] && ext=".exe"
+          dir="brevikey-${GITHUB_REF_NAME}-${{ matrix.name }}"
+          mkdir "$dir"
+          cp "target/release/brevikey$ext" "target/release/brevikey-gui$ext" README.md "$dir/"
+          cp -r skill "$dir/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            7z a "$dir.zip" "$dir" >/dev/null; f="$dir.zip"
+          else
+            tar czf "$dir.tar.gz" "$dir"; f="$dir.tar.gz"
+          fi
+          shasum -a 256 "$f" > "$f.sha256"
+          echo "FILES=$f $f.sha256" >> "$GITHUB_ENV"
+      - name: Subir a la release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 \
+            || gh release create "$GITHUB_REF_NAME" --generate-notes --title "$GITHUB_REF_NAME" \
+            || true
+          gh release upload "$GITHUB_REF_NAME" $FILES --clobber

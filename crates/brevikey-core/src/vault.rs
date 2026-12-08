@@ -170,6 +170,7 @@ impl Vault {
 
     /// Crea una bóveda nueva.
     pub fn init(path: &Path, password: &str) -> Result<Self> {
+        check_new_password(password)?;
         Self::init_with_kdf(path, password, KdfParams::new_default())
     }
 
@@ -465,9 +466,7 @@ impl Vault {
     }
 
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<()> {
-        if new.is_empty() {
-            return Err(Error::Invalid("la contraseña no puede estar vacía".into()));
-        }
+        check_new_password(new)?;
         let _l = Lock::exclusive(&self.path)?;
         self.reload()?;
         // Verifica la contraseña actual.
@@ -481,6 +480,18 @@ impl Vault {
         self.file.kdf = kdf;
         self.write()
     }
+}
+
+/// Largo mínimo de una contraseña maestra nueva.
+pub const MIN_PASSWORD_CHARS: usize = 8;
+
+fn check_new_password(p: &str) -> Result<()> {
+    if p.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(Error::Invalid(format!(
+            "la contraseña maestra debe tener al menos {MIN_PASSWORD_CHARS} caracteres"
+        )));
+    }
+    Ok(())
 }
 
 /// Escribe bytes de una bóveda en `path` cuando aún no existe ninguna (restauración inicial).
@@ -642,9 +653,10 @@ mod tests {
         let mut v = new_vault(&dir);
         v.add(ne("X", "", "1")).unwrap();
         let snapshot = v.encrypted_bytes().unwrap();
-        v.change_password("pw", "nueva").unwrap();
+        assert!(v.change_password("pw", "corta").is_err());
+        v.change_password("pw", "nueva-clave").unwrap();
         assert!(Vault::unlock(&path, "pw").is_err());
-        let mut v2 = Vault::unlock(&path, "nueva").unwrap();
+        let mut v2 = Vault::unlock(&path, "nueva-clave").unwrap();
         v2.add(ne("Y", "", "2")).unwrap();
         assert_eq!(verify_bytes(&snapshot, "pw").unwrap(), 1);
         v2.replace_with(&snapshot, "pw").unwrap();

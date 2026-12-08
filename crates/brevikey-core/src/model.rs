@@ -143,8 +143,14 @@ pub enum BackupConfig {
         #[serde(default = "default_prefix")]
         prefix: String,
     },
-    /// Próximamente.
-    AwsS3,
+    AwsS3 {
+        region: String,
+        bucket: String,
+        access_key_id: String,
+        secret_access_key: String,
+        #[serde(default = "default_prefix")]
+        prefix: String,
+    },
 }
 
 pub fn default_prefix() -> String {
@@ -165,7 +171,17 @@ impl std::fmt::Debug for BackupConfig {
                 .field("bucket", bucket)
                 .field("prefix", prefix)
                 .finish_non_exhaustive(),
-            BackupConfig::AwsS3 => f.write_str("AwsS3"),
+            BackupConfig::AwsS3 {
+                region,
+                bucket,
+                prefix,
+                ..
+            } => f
+                .debug_struct("AwsS3")
+                .field("region", region)
+                .field("bucket", bucket)
+                .field("prefix", prefix)
+                .finish_non_exhaustive(),
         }
     }
 }
