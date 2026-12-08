@@ -141,6 +141,7 @@ async fn backup_now_list_restore() {
                 "backup",
                 "restore",
                 "-y",
+                "s3",
                 "--region",
                 "us-east-1",
                 "--bucket",

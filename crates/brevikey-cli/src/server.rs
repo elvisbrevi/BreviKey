@@ -160,8 +160,15 @@ async fn shutdown_signal() {
 /// Sube un respaldo cada `every` si la bóveda cambió desde el último. Los
 /// errores se avisan y se reintenta en la siguiente vuelta.
 pub async fn auto_backup(vault: Arc<Mutex<Vault>>, every: Duration) {
-    let mut last: Option<Vec<u8>> = None;
-    let mut tick = tokio::time::interval(every);
+    // Se parte del estado al arrancar: reiniciar el servidor no sube un respaldo idéntico.
+    let mut last = {
+        let v = vault.clone();
+        tokio::task::spawn_blocking(move || v.lock().ok()?.encrypted_bytes().ok())
+            .await
+            .ok()
+            .flatten()
+    };
+    let mut tick = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     loop {
         tick.tick().await;
         let vault = vault.clone();
@@ -347,7 +354,7 @@ mod tests {
             StatusCode::ACCEPTED
         );
 
-        let add = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_secret","arguments":{"name":"DB","value":"x"}}});
+        let add = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_secret","arguments":{"name":"DB","value":"valor-db"}}});
         let (_, b) = send(&app, Some(&ro), false, add.clone()).await;
         assert_eq!(
             b["result"]["isError"], true,
@@ -358,10 +365,10 @@ mod tests {
 
         let get = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"get_secret","arguments":{"name":"DB"}}});
         let (_, b) = send(&app, Some(&ro), false, get.clone()).await;
-        assert!(b["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains('x'));
+        assert_eq!(b["result"]["isError"], false);
+        let got: Value =
+            serde_json::from_str(b["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(got["value"], "valor-db");
 
         vault.lock().unwrap().revoke_token("rw").unwrap();
         assert_eq!(

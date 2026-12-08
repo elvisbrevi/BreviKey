@@ -218,8 +218,8 @@ brevikey backup restore      # restaura el último (deja la bóveda anterior com
 En una máquina nueva, sin bóveda:
 
 ```bash
-brevikey backup restore --account-id … --bucket … --access-key-id … --secret-access-key …
-brevikey backup restore --region … --bucket … --access-key-id … --secret-access-key …   # S3
+brevikey backup restore r2 --account-id … --bucket … --access-key-id … --secret-access-key …
+brevikey backup restore s3 --region … --bucket … --access-key-id … --secret-access-key …
 ```
 
 Con un respaldo configurado, `brevikey serve` sube uno automáticamente cada 60 minutos si la

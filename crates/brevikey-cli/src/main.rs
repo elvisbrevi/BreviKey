@@ -128,7 +128,8 @@ enum Cmd {
         no_tunnel: bool,
         /// Minutos entre respaldos automáticos (solo si hubo cambios y hay respaldo
         /// configurado). 0 los desactiva.
-        #[arg(long, default_value_t = 60, env = "BREVIKEY_BACKUP_EVERY")]
+        #[arg(long, default_value_t = 60, env = "BREVIKEY_BACKUP_EVERY",
+              value_parser = clap::value_parser!(u64).range(0..=7 * 24 * 60))]
         backup_every: u64,
     },
     /// Asistente guiado: crea la bóveda y configura Cloudflare (R2, túnel, DNS y Access).
@@ -175,12 +176,10 @@ enum BackupCmd {
         key: Option<String>,
         #[arg(short, long)]
         yes: bool,
-        /// Credenciales de R2 para restaurar en una máquina sin bóveda.
-        #[command(flatten)]
-        r2: Option<R2Args>,
-        /// Región de AWS: restaura desde S3 en vez de R2 (con --bucket, --access-key-id, …).
-        #[arg(long, conflicts_with = "account_id")]
-        region: Option<String>,
+        /// Proveedor y credenciales, para restaurar en una máquina sin bóveda
+        /// (`restore r2 --account-id …` o `restore s3 --region …`).
+        #[command(subcommand)]
+        from: Option<BackupProvider>,
     },
     /// Quita la configuración de respaldo.
     Disable,
@@ -216,11 +215,11 @@ struct R2Args {
 #[derive(clap::Args, Clone)]
 struct S3Args {
     #[arg(long, env = "AWS_REGION")]
-    region: String,
+    region: Option<String>,
     #[arg(long, env = "S3_BUCKET")]
-    bucket: String,
+    bucket: Option<String>,
     #[arg(long = "access-key-id", env = "AWS_ACCESS_KEY_ID")]
-    access_key_id: String,
+    access_key_id: Option<String>,
     /// Si no se da, se pide de forma oculta.
     #[arg(
         long = "secret-access-key",
@@ -232,17 +231,31 @@ struct S3Args {
     prefix: String,
 }
 
+fn req(v: Option<String>, name: &str) -> Result<String> {
+    v.filter(|s| !s.is_empty())
+        .with_context(|| format!("falta --{name}"))
+}
+
+impl BackupProvider {
+    fn into_config(self) -> Result<BackupConfig> {
+        match self {
+            BackupProvider::R2(a) => a.into_config(),
+            BackupProvider::S3(a) => a.into_config(),
+        }
+    }
+}
+
 impl S3Args {
     fn into_config(self) -> Result<BackupConfig> {
-        let secret = match self.secret_access_key.filter(|s| !s.is_empty()) {
+        let secret = match self.secret_access_key {
             Some(s) => s,
             None => rpassword::prompt_password("AWS Secret Access Key: ")?,
         };
         Ok(BackupConfig::AwsS3 {
-            region: self.region,
-            bucket: self.bucket,
-            access_key_id: self.access_key_id,
-            secret_access_key: secret,
+            region: req(self.region, "region")?,
+            bucket: req(self.bucket, "bucket")?,
+            access_key_id: req(self.access_key_id, "access-key-id")?,
+            secret_access_key: req(Some(secret), "secret-access-key")?,
             prefix: self.prefix,
         })
     }
@@ -250,10 +263,6 @@ impl S3Args {
 
 impl R2Args {
     fn into_config(self) -> Result<BackupConfig> {
-        let req = |v: Option<String>, n: &str| {
-            v.filter(|s| !s.is_empty())
-                .with_context(|| format!("falta --{n}"))
-        };
         let secret = match self.secret_access_key {
             Some(s) => s,
             None => rpassword::prompt_password("R2 Secret Access Key: ")?,
@@ -286,9 +295,6 @@ pub(crate) fn new_password() -> Result<Zeroizing<String>> {
     let b = Zeroizing::new(rpassword::prompt_password("Repite la contraseña: ")?);
     if *a != *b {
         bail!("las contraseñas no coinciden");
-    }
-    if a.chars().count() < 8 {
-        bail!("usa al menos 8 caracteres");
     }
     Ok(a)
 }
@@ -639,9 +645,6 @@ fn new_password_interactive() -> Result<Zeroizing<String>> {
             a
         }
     };
-    if a.chars().count() < 8 {
-        bail!("usa al menos 8 caracteres");
-    }
     Ok(a)
 }
 
@@ -660,10 +663,7 @@ fn backup(
     match cmd {
         BackupCmd::Config(provider) => {
             let mut v = open()?;
-            let cfg = match provider {
-                BackupProvider::R2(args) => args.into_config()?,
-                BackupProvider::S3(args) => args.into_config()?,
-            };
+            let cfg = provider.into_config()?;
             v.set_backup_config(Some(cfg.clone()))?;
             if j {
                 print_json(&json!({"ok": true}));
@@ -734,14 +734,8 @@ fn backup(
                 }
             }
         }
-        BackupCmd::Restore {
-            key,
-            yes,
-            r2,
-            region,
-        } => {
-            let has_r2_args = r2.as_ref().is_some_and(|a| a.account_id.is_some());
-            if path.exists() && !has_r2_args && region.is_none() {
+        BackupCmd::Restore { key, yes, from } => {
+            if path.exists() && from.is_none() {
                 let mut v = open()?;
                 let client = client_for(&mut v)?;
                 let bytes = client.download(key.as_deref())?;
@@ -761,18 +755,9 @@ fn backup(
                     path.display()
                 );
             } else {
-                let args = r2.context("no hay bóveda local: pasa las credenciales de R2 (--account-id, --bucket, …) o de S3 (--region, --bucket, …)")?;
-                let cfg = match region {
-                    Some(region) => S3Args {
-                        region,
-                        bucket: args.bucket.context("falta --bucket")?,
-                        access_key_id: args.access_key_id.context("falta --access-key-id")?,
-                        secret_access_key: args.secret_access_key,
-                        prefix: args.prefix,
-                    }
-                    .into_config()?,
-                    None => args.into_config()?,
-                };
+                let cfg = from
+                    .context("no hay bóveda local: usa `backup restore r2 --account-id …` o `backup restore s3 --region …`")?
+                    .into_config()?;
                 let bytes = BackupClient::new(&cfg)?.download(key.as_deref())?;
                 let pw = password("Contraseña del respaldo: ")?;
                 if path.exists() {

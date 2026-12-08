@@ -206,11 +206,6 @@ impl BreviKeyApp {
                 cx.notify();
                 return;
             }
-            if pw.chars().count() < 8 {
-                self.set_status("Usa al menos 8 caracteres", true);
-                cx.notify();
-                return;
-            }
             Vault::init(&self.path, &pw)
         } else {
             Vault::unlock(&self.path, &pw)
@@ -491,20 +486,23 @@ impl BreviKeyApp {
         }
     }
 
+    /// Al cambiar de proveedor se vacían los campos: las credenciales de uno no sirven en el otro.
+    fn set_provider(&mut self, s3: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.b_s3 != s3 {
+            self.b_s3 = s3;
+            for s in [&self.b_account, &self.b_bucket, &self.b_key, &self.b_secret] {
+                s.update(cx, |s, cx| s.set_value("", window, cx));
+            }
+        }
+        cx.notify();
+    }
+
     fn change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let val = |e: &Entity<InputState>| zeroize::Zeroizing::new(e.read(cx).value().to_string());
         let (old, new, confirm) = (val(&self.pw_old), val(&self.pw_new), val(&self.pw_confirm));
-        let err = if *old != *self.master {
-            Some("La contraseña actual no es correcta")
-        } else if *new != *confirm {
-            Some("Las contraseñas nuevas no coinciden")
-        } else if new.chars().count() < 8 {
-            Some("Usa al menos 8 caracteres")
-        } else {
-            None
-        };
-        if let Some(e) = err {
-            self.set_status(e, true);
+        // La contraseña actual y el largo mínimo los valida el núcleo.
+        if *new != *confirm {
+            self.set_status("Las contraseñas nuevas no coinciden", true);
             cx.notify();
             return;
         }
@@ -736,7 +734,10 @@ impl BreviKeyApp {
                     Ok(res) => {
                         let saved = this.vault.as_mut().map(|v| {
                             v.set_cloud_setup(Some(res.cloud.clone()))?;
-                            if let Some(b) = res.backup.clone() {
+                            // No pisar un respaldo en AWS S3 que el usuario ya eligió.
+                            let keep_s3 =
+                                matches!(v.backup_config()?, Some(BackupConfig::AwsS3 { .. }));
+                            if let Some(b) = res.backup.clone().filter(|_| !keep_s3) {
                                 v.set_backup_config(Some(b))?;
                             }
                             Ok::<_, brevikey_core::Error>(())
@@ -1410,9 +1411,8 @@ impl BreviKeyApp {
                             .when(!self.b_s3, |b| b.primary())
                             .when(self.b_s3, |b| b.outline())
                             .label("Cloudflare R2")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.b_s3 = false;
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_provider(false, window, cx)
                             })),
                     )
                     .child(
@@ -1420,9 +1420,8 @@ impl BreviKeyApp {
                             .when(self.b_s3, |b| b.primary())
                             .when(!self.b_s3, |b| b.outline())
                             .label("AWS S3")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.b_s3 = true;
-                                cx.notify();
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.set_provider(true, window, cx)
                             })),
                     ),
             )
