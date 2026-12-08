@@ -433,6 +433,17 @@ impl Vault {
         })
     }
 
+    pub fn cloud_setup(&mut self) -> Result<Option<crate::cloudflare::CloudSetup>> {
+        self.read(|d| d.cloud.clone())
+    }
+
+    pub fn set_cloud_setup(&mut self, cloud: Option<crate::cloudflare::CloudSetup>) -> Result<()> {
+        self.mutate(|d| {
+            d.cloud = cloud;
+            Ok(())
+        })
+    }
+
     /// Bytes cifrados de la bóveda tal como están en disco.
     pub fn encrypted_bytes(&self) -> Result<Vec<u8>> {
         let _l = Lock::shared(&self.path)?;

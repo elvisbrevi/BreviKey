@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use brevikey_core::cloudflare::{self, CfApi, CloudSetup, SetupOptions, Zone};
 use brevikey_core::{
     backup::BackupClient, paths, BackupConfig, EntrySummary, EntryUpdate, NewEntry, Vault,
 };
@@ -27,6 +28,7 @@ enum Pane {
     Edit,
     New,
     Backup,
+    Cloud,
 }
 
 struct BreviKeyApp {
@@ -57,6 +59,17 @@ struct BreviKeyApp {
     b_secret: Entity<InputState>,
     b_prefix: Entity<InputState>,
     busy: bool,
+
+    // Asistente de Cloudflare.
+    cf_token: Entity<InputState>,
+    cf_sub: Entity<InputState>,
+    cf_agent: Entity<InputState>,
+    cf_zones: Vec<Zone>,
+    cf_zone: Option<usize>,
+    cf_log: Vec<String>,
+    cloud: Option<CloudSetup>,
+    connection: Option<String>,
+    server: Option<std::process::Child>,
     confirm_restore: bool,
 
     status: Option<(SharedString, bool)>,
@@ -114,6 +127,20 @@ impl BreviKeyApp {
             b_key: input(window, cx, "Access Key ID", false),
             b_secret: input(window, cx, "Secret Access Key", true),
             b_prefix: input(window, cx, "brevikey/", false),
+            cf_token: input(window, cx, "Pega aquí el token de Cloudflare", true),
+            cf_sub: cx.new(|cx| InputState::new(window, cx).default_value("keys")),
+            cf_agent: input(
+                window,
+                cx,
+                "Nombre del agente o máquina, p. ej. laptop",
+                false,
+            ),
+            cf_zones: Vec::new(),
+            cf_zone: None,
+            cf_log: Vec::new(),
+            cloud: None,
+            connection: None,
+            server: None,
             busy: false,
             confirm_restore: false,
             status: None,
@@ -174,6 +201,14 @@ impl BreviKeyApp {
                 }
                 self.refresh();
                 self.load_backup_form(window, cx);
+                self.cloud = self
+                    .vault
+                    .as_mut()
+                    .and_then(|v| v.cloud_setup().ok().flatten());
+                if creating {
+                    // Primera vez: llevar directo al asistente de acceso remoto.
+                    self.pane = Pane::Cloud;
+                }
             }
             Err(e) => self.set_status(e.to_string(), true),
         }
@@ -181,6 +216,10 @@ impl BreviKeyApp {
     }
 
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stop_server();
+        self.connection = None;
+        self.cf_token
+            .update(cx, |s, cx| s.set_value("", window, cx));
         self.vault = None;
         self.master = zeroize::Zeroizing::new(String::new());
         self.entries.clear();
@@ -499,6 +538,343 @@ impl BreviKeyApp {
         .detach();
     }
 
+    // ----- Asistente de Cloudflare ---------------------------------------
+
+    fn cf_find_zones(&mut self, cx: &mut Context<Self>) {
+        let token = self.cf_token.read(cx).value().trim().to_string();
+        if token.is_empty() {
+            return self.set_status("Primero pega el token de Cloudflare", true);
+        }
+        self.busy = true;
+        self.set_status("Consultando tu cuenta de Cloudflare…", false);
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let api = CfApi::new(&token);
+            api.verify()?;
+            api.zones()
+        });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match r {
+                    Ok(z) if z.is_empty() => this.set_status(
+                        "Tu cuenta no tiene dominios activos. Agrega uno en Cloudflare y vuelve a intentarlo.",
+                        true,
+                    ),
+                    Ok(z) => {
+                        this.cf_zone = (z.len() == 1).then_some(0);
+                        this.cf_zones = z;
+                        this.set_status("Token válido. Elige el dominio.", false);
+                    }
+                    Err(e) => this.set_status(format!("Token no válido: {e}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cf_hostname(&self, cx: &App) -> Option<String> {
+        let zone = self.cf_zones.get(self.cf_zone?)?;
+        let sub = self.cf_sub.read(cx).value().trim().to_string();
+        Some(if sub.is_empty() {
+            zone.name.clone()
+        } else {
+            format!("{sub}.{}", zone.name)
+        })
+    }
+
+    fn cf_run(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let (Some(i), Some(hostname)) = (self.cf_zone, self.cf_hostname(cx)) else {
+            return self.set_status("Elige un dominio", true);
+        };
+        let zone = self.cf_zones[i].clone();
+        let token = self.cf_token.read(cx).value().trim().to_string();
+        let opts = SetupOptions {
+            account_id: zone.account_id.clone(),
+            zone,
+            hostname,
+            bucket: cloudflare::DEFAULT_BUCKET.into(),
+            local_service: cloudflare::DEFAULT_LOCAL_SERVICE.into(),
+            access: true,
+        };
+        self.busy = true;
+        self.cf_log.clear();
+        self.set_status("Configurando Cloudflare… puede tardar un minuto", false);
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let mut log = Vec::new();
+            let r = CfApi::new(&token).run_setup(&opts, |m| log.push(m.to_string()));
+            if r.is_ok() {
+                match brevikey_core::cloudflared::ensure() {
+                    Ok(p) => log.push(format!("cloudflared listo en {}", p.display())),
+                    Err(e) => log.push(format!("Aviso: {e}")),
+                }
+            }
+            (r, log)
+        });
+        cx.spawn(async move |this, cx| {
+            let (r, log) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.cf_log = log;
+                match r {
+                    Ok(res) => {
+                        let saved = this.vault.as_mut().map(|v| {
+                            v.set_cloud_setup(Some(res.cloud.clone()))?;
+                            if let Some(b) = res.backup.clone() {
+                                v.set_backup_config(Some(b))?;
+                            }
+                            Ok::<_, brevikey_core::Error>(())
+                        });
+                        if let Some(Err(e)) = saved {
+                            this.set_status(e.to_string(), true);
+                        } else {
+                            this.set_status(format!("Listo: {}", res.cloud.public_url()), false);
+                            this.cloud = Some(res.cloud);
+                        }
+                    }
+                    Err(e) => this.set_status(e.to_string(), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn cf_connect(&mut self, cx: &mut Context<Self>) {
+        let name = self.cf_agent.read(cx).value().trim().to_string();
+        let (Some(cloud), Some(v)) = (self.cloud.clone(), self.vault.as_mut()) else {
+            return;
+        };
+        if name.is_empty() {
+            return self.set_status("Escribe un nombre para el agente", true);
+        }
+        let r = v.create_token(&name, brevikey_core::Scope::ReadWrite);
+        let Some((_, plain)) = self.report(r) else {
+            return cx.notify();
+        };
+        let mut cmd = format!(
+            "claude mcp add --transport http brevikey {}/mcp --header \"Authorization: Bearer {plain}\"",
+            cloud.public_url()
+        );
+        if let (Some(id), Some(secret)) =
+            (&cloud.cf_access_client_id, &cloud.cf_access_client_secret)
+        {
+            cmd.push_str(&format!(
+                " --header \"CF-Access-Client-Id: {id}\" --header \"CF-Access-Client-Secret: {secret}\""
+            ));
+        }
+        self.connection = Some(cmd);
+        self.set_status(
+            "Conexión creada. Copia el comando y ejecútalo en la otra máquina.",
+            false,
+        );
+        cx.notify();
+    }
+
+    fn cli_path() -> Option<PathBuf> {
+        let name = if cfg!(windows) {
+            "brevikey.exe"
+        } else {
+            "brevikey"
+        };
+        let sibling = std::env::current_exe().ok()?.parent()?.join(name);
+        if sibling.exists() {
+            return Some(sibling);
+        }
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .map(|d| d.join(name))
+            .find(|p| p.exists())
+    }
+
+    fn start_server(&mut self, cx: &mut Context<Self>) {
+        let Some(cli) = Self::cli_path() else {
+            return self.set_status(
+                "No encuentro el comando `brevikey`. Instálalo para poder iniciar el servidor.",
+                true,
+            );
+        };
+        let child = std::process::Command::new(cli)
+            .arg("--vault")
+            .arg(&self.path)
+            .arg("serve")
+            .env("BREVIKEY_PASSWORD", self.master.as_str())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+        match child {
+            Ok(c) => {
+                self.server = Some(c);
+                self.set_status(
+                    "Servidor MCP y túnel en marcha mientras la app esté abierta y desbloqueada",
+                    false,
+                );
+            }
+            Err(e) => self.set_status(format!("No se pudo iniciar el servidor: {e}"), true),
+        }
+        cx.notify();
+    }
+
+    fn stop_server(&mut self) {
+        if let Some(mut c) = self.server.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+
+    fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let muted = theme.muted_foreground;
+        let mono = |t: String| {
+            div()
+                .p_3()
+                .rounded_md()
+                .bg(theme.muted)
+                .font_family("monospace")
+                .text_xs()
+                .child(t)
+        };
+        let mut col = div()
+            .v_flex()
+            .gap_3()
+            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Acceso remoto para agentes"))
+            .child(div().text_sm().text_color(muted).child(
+                "Configura todo en tu cuenta de Cloudflare: túnel, dominio, Access y respaldos en R2. \
+                 Las demás máquinas no necesitan instalar nada.",
+            ));
+
+        if let Some(cloud) = self.cloud.clone() {
+            let running = self.server.is_some();
+            col = col
+                .child(div().child(format!("✅ Configurado en {}", cloud.public_url())))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("srv")
+                                .primary()
+                                .label(if running {
+                                    "Detener servidor"
+                                } else {
+                                    "Iniciar servidor"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if this.server.is_some() {
+                                        this.stop_server();
+                                        this.set_status("Servidor detenido", false);
+                                        cx.notify();
+                                    } else {
+                                        this.start_server(cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("redo")
+                                .ghost()
+                                .label("Volver a configurar")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.cloud = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+                .child(Self::field("Conectar un agente", cx))
+                .child(Input::new(&self.cf_agent))
+                .child(
+                    div().flex().gap_2().child(
+                        Button::new("mk-conn")
+                            .outline()
+                            .label("Crear conexión")
+                            .on_click(cx.listener(|this, _, _, cx| this.cf_connect(cx))),
+                    ),
+                );
+            if !self.cf_log.is_empty() {
+                col = col.child(mono(self.cf_log.join("\n")));
+            }
+            if let Some(cmd) = self.connection.clone() {
+                let c2 = cmd.clone();
+                col = col.child(mono(cmd)).child(
+                    Button::new("copy-conn")
+                        .primary()
+                        .label("Copiar comando")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(c2.clone()));
+                            this.set_status("Comando copiado", false);
+                            cx.notify();
+                        })),
+                );
+            }
+            return col.into_any_element();
+        }
+
+        col = col
+            .child(Self::field("Paso 1 · Inicia sesión en Cloudflare y crea el token (ya va con los permisos justos)", cx))
+            .child(div().flex().child(
+                Button::new("open-cf")
+                    .outline()
+                    .label("Abrir Cloudflare")
+                    .on_click(cx.listener(|_, _, _, cx| cx.open_url(&cloudflare::token_template_url()))),
+            ))
+            .child(Self::field("Paso 2 · Pega el token", cx))
+            .child(Input::new(&self.cf_token).mask_toggle())
+            .child(div().flex().child(
+                Button::new("zones")
+                    .outline()
+                    .loading(self.busy && self.cf_zones.is_empty())
+                    .label("Buscar mis dominios")
+                    .on_click(cx.listener(|this, _, _, cx| this.cf_find_zones(cx))),
+            ));
+        if !self.cf_zones.is_empty() {
+            let buttons: Vec<_> = self
+                .cf_zones
+                .iter()
+                .enumerate()
+                .map(|(i, z)| {
+                    let b =
+                        Button::new(SharedString::from(format!("zone-{i}"))).label(z.name.clone());
+                    let b = if self.cf_zone == Some(i) {
+                        b.primary()
+                    } else {
+                        b.outline()
+                    };
+                    b.on_click(cx.listener(move |this, _, _, cx| {
+                        this.cf_zone = Some(i);
+                        cx.notify();
+                    }))
+                })
+                .collect();
+            let host = self.cf_hostname(cx).unwrap_or_default();
+            col = col
+                .child(Self::field("Paso 3 · Elige el dominio y el subdominio", cx))
+                .child(div().flex().flex_wrap().gap_2().children(buttons))
+                .child(Input::new(&self.cf_sub))
+                .when(!host.is_empty(), |d| {
+                    d.child(div().text_sm().child(format!("Dirección: https://{host}")))
+                })
+                .child(
+                    div().flex().child(
+                        Button::new("run-cf")
+                            .primary()
+                            .loading(self.busy)
+                            .label("Configurar todo")
+                            .on_click(cx.listener(|this, _, _, cx| this.cf_run(cx))),
+                    ),
+                );
+        }
+        if !self.cf_log.is_empty() {
+            col = col.child(mono(self.cf_log.join("\n")));
+        }
+        col.into_any_element()
+    }
+
     // ----- Render ---------------------------------------------------------
 
     fn render_status(&self, cx: &App) -> impl IntoElement {
@@ -604,6 +980,7 @@ impl BreviKeyApp {
         let count = items.len();
         div()
             .w(px(300.))
+            .flex_shrink_0()
             .h_full()
             .v_flex()
             .gap_2()
@@ -653,6 +1030,16 @@ impl BreviKeyApp {
                     .primary()
                     .label("+ Nuevo")
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
+            )
+            .child(
+                Button::new("cloud")
+                    .outline()
+                    .label("Acceso remoto (Cloudflare)")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pane = Pane::Cloud;
+                        this.status = None;
+                        cx.notify();
+                    })),
             )
             .child(
                 Button::new("backup")
@@ -892,6 +1279,7 @@ impl BreviKeyApp {
             Pane::View => self.render_view(cx),
             Pane::Edit | Pane::New => self.render_form(cx),
             Pane::Backup => self.render_backup(cx),
+            Pane::Cloud => self.render_cloud(cx),
         };
         div()
             .size_full()
@@ -902,6 +1290,7 @@ impl BreviKeyApp {
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .h_full()
                     .v_flex()
                     .child(
@@ -921,6 +1310,12 @@ impl BreviKeyApp {
                             .child(self.render_status(cx)),
                     ),
             )
+    }
+}
+
+impl Drop for BreviKeyApp {
+    fn drop(&mut self) {
+        self.stop_server();
     }
 }
 

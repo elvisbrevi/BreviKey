@@ -20,6 +20,14 @@ pub enum Error {
     Format(String),
     #[error("respaldo: {0}")]
     Backup(String),
+    #[error("Cloudflare: {0}")]
+    Cloud(String),
+    #[error("Cloudflare API {path} (HTTP {status}): {message}")]
+    CloudApi {
+        status: u16,
+        path: String,
+        message: String,
+    },
     #[error("E/S: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON: {0}")]

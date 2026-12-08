@@ -70,10 +70,7 @@ impl BackupClient {
     }
 
     fn agent() -> ureq::Agent {
-        ureq::Agent::config_builder()
-            .timeout_global(Some(Duration::from_secs(120)))
-            .build()
-            .into()
+        crate::http_agent(Duration::from_secs(120), true)
     }
 
     /// Sube una copia con marca de tiempo y actualiza `latest.bkv`.

@@ -14,6 +14,39 @@ conectan por MCP con un token, sin instalar nada. Los respaldos van a **Cloudfla
 |---|---|
 | ![Detalle](docs/gui-detalle.png) | ![Respaldo](docs/gui-respaldo.png) |
 
+## Instalación guiada (recomendada)
+
+Solo necesitas una cuenta de Cloudflare con un dominio. No hace falta tener un token de API:
+el asistente te lleva a crearlo.
+
+```bash
+brevikey setup
+```
+
+1. Crea la bóveda y te pide la contraseña maestra.
+2. Abre Cloudflare en tu navegador con un token **ya armado con los permisos justos**.
+   Inicias sesión, pulsas *Create Token* y pegas el token.
+3. Eliges el dominio y el subdominio (por defecto `keys.tudominio.com`). El asistente crea:
+   - un bucket R2 para los respaldos (y sube el primero),
+   - un Cloudflare Tunnel apuntando a `localhost:7878`,
+   - el registro DNS del subdominio,
+   - una aplicación de Cloudflare Access con un Service Token.
+4. Descarga `cloudflared` si no lo tienes.
+5. Opcionalmente crea la conexión de tu primer agente y te da el comando para pegar.
+
+Después solo deja corriendo `brevikey serve` (levanta también el túnel) y conecta más agentes
+con `brevikey connect <nombre>`; la URL y las cabeceras de Access se ponen solas.
+
+En la app de escritorio, el mismo asistente está en **Acceso remoto (Cloudflare)**. Se abre solo
+al crear la bóveda y tiene un botón para iniciar el servidor.
+
+| Asistente | Conexión de un agente |
+|---|---|
+| ![Asistente](docs/gui-asistente.png) | ![Conexión](docs/gui-conexion.png) |
+
+Para agentes o scripts: `brevikey setup --cf-token … --hostname keys.tudominio.com --agent laptop`.
+Usa `--no-access` para omitir Cloudflare Access, o `--local-only` para crear solo la bóveda.
+
 ## Contenido del repositorio
 
 ```
@@ -96,7 +129,9 @@ brevikey token revoke laptop
 Herramientas MCP: `list_secrets`, `get_secret`, y con permiso de escritura `add_secret`,
 `update_secret` y `delete_secret`.
 
-### Exponerlo fuera de tu red: Cloudflare Tunnel (recomendado)
+### Exponerlo fuera de tu red a mano: Cloudflare Tunnel
+
+`brevikey setup` hace todo esto por ti. Si prefieres hacerlo a mano:
 
 Solo se instala `cloudflared` en la máquina servidor; los clientes no instalan nada.
 

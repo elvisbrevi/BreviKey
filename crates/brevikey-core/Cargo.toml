@@ -20,7 +20,7 @@ uuid = { version = "1", features = ["v4"] }
 chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }
 directories = "6"
 rusty-s3 = "0.12"
-ureq = "3"
+ureq = { version = "3", features = ["platform-verifier"] }
 url = "2"
 
 [dev-dependencies]

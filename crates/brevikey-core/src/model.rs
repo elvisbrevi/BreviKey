@@ -179,4 +179,6 @@ pub struct VaultData {
     pub tokens: Vec<TokenRecord>,
     #[serde(default)]
     pub backup: Option<BackupConfig>,
+    #[serde(default)]
+    pub cloud: Option<crate::cloudflare::CloudSetup>,
 }

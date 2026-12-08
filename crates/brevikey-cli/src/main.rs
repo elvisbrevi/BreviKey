@@ -1,5 +1,6 @@
 mod mcp;
 mod server;
+mod setup;
 
 use std::io::{IsTerminal, Read, Write};
 use std::net::SocketAddr;
@@ -95,9 +96,9 @@ enum Cmd {
     Connect {
         /// Nombre del dispositivo o agente.
         name: String,
-        /// URL pública del servidor (la que verá la otra máquina).
-        #[arg(long, default_value = "http://127.0.0.1:7878")]
-        url: String,
+        /// URL pública del servidor (por defecto, la configurada con `brevikey setup`).
+        #[arg(long)]
+        url: Option<String>,
         #[arg(long, default_value = "read-write")]
         scope: Scope,
         /// Client ID de un Service Token de Cloudflare Access (opcional).
@@ -121,7 +122,12 @@ enum Cmd {
         /// Acepta peticiones con cabecera Origin (clientes MCP en navegador).
         #[arg(long)]
         allow_browser_origins: bool,
+        /// No levantar Cloudflare Tunnel aunque esté configurado.
+        #[arg(long)]
+        no_tunnel: bool,
     },
+    /// Asistente guiado: crea la bóveda y configura Cloudflare (R2, túnel, DNS y Access).
+    Setup(setup::SetupArgs),
     /// Servidor MCP por stdio (para agentes en esta misma máquina).
     Mcp,
     /// Respaldos en la nube.
@@ -219,7 +225,7 @@ impl R2Args {
     }
 }
 
-fn password(prompt: &str) -> Result<Zeroizing<String>> {
+pub(crate) fn password(prompt: &str) -> Result<Zeroizing<String>> {
     if let Ok(p) = std::env::var("BREVIKEY_PASSWORD") {
         return Ok(Zeroizing::new(p));
     }
@@ -229,7 +235,7 @@ fn password(prompt: &str) -> Result<Zeroizing<String>> {
     Ok(Zeroizing::new(rpassword::prompt_password(prompt)?))
 }
 
-fn new_password() -> Result<Zeroizing<String>> {
+pub(crate) fn new_password() -> Result<Zeroizing<String>> {
     if let Ok(p) = std::env::var("BREVIKEY_PASSWORD") {
         return Ok(Zeroizing::new(p));
     }
@@ -277,7 +283,7 @@ fn confirm(msg: &str) -> Result<bool> {
     ))
 }
 
-fn print_json(v: &serde_json::Value) {
+pub(crate) fn print_json(v: &serde_json::Value) {
     println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
 }
 
@@ -503,50 +509,40 @@ fn run() -> Result<()> {
             cf_access_secret,
         } => {
             let mut v = open()?;
+            let cloud = v.cloud_setup()?;
+            let url = url
+                .or_else(|| cloud.as_ref().map(|c| c.public_url()))
+                .unwrap_or_else(|| "http://127.0.0.1:7878".into());
+            let cf = match (cf_access_id, cf_access_secret) {
+                (Some(i), Some(s)) => Some((i, s)),
+                _ => cloud.as_ref().and_then(|c| {
+                    Some((
+                        c.cf_access_client_id.clone()?,
+                        c.cf_access_client_secret.clone()?,
+                    ))
+                }),
+            };
             let (info, plain) = v.create_token(&name, scope)?;
-            let mcp_url = format!("{}/mcp", url.trim_end_matches('/').trim_end_matches("/mcp"));
-            let mut headers = vec![("Authorization".to_string(), format!("Bearer {plain}"))];
-            if let (Some(id), Some(secret)) = (cf_access_id, cf_access_secret) {
-                headers.push(("CF-Access-Client-Id".into(), id));
-                headers.push(("CF-Access-Client-Secret".into(), secret));
-            }
-            let header_map: serde_json::Map<String, serde_json::Value> =
-                headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-            let cfg = json!({"mcpServers": {"brevikey": {
-                "type": "http", "url": mcp_url, "headers": header_map
-            }}});
-            let header_flags: String = headers
-                .iter()
-                .map(|(k, v)| format!(" --header \"{k}: {v}\""))
-                .collect();
-            if j {
-                print_json(
-                    &json!({"ok": true, "token": plain, "info": info, "url": mcp_url, "config": cfg}),
-                );
-            } else {
-                println!(
-                    "Token '{}' ({}) creado. No se volverá a mostrar.\n",
-                    info.name, info.scope
-                );
-                println!("Claude Code (en la otra máquina):\n");
-                println!("  claude mcp add --transport http brevikey {mcp_url}{header_flags}\n");
-                println!("Configuración JSON genérica (Cursor, Claude Desktop, etc.):\n");
-                println!("{}\n", serde_json::to_string_pretty(&cfg)?);
-                println!("Recuerda tener `brevikey serve` corriendo en esta máquina y accesible desde la otra.");
-            }
+            setup::print_connection(&info, &plain, &url, cf, j)?;
         }
+        Cmd::Setup(args) => setup::run(args, &path, j)?,
         Cmd::Serve {
             host,
             port,
             allow_browser_origins,
+            no_tunnel,
         } => {
-            let v = open()?;
+            let mut v = open()?;
             let addr: SocketAddr = format!("{host}:{port}")
                 .parse()
                 .context("host/puerto inválidos")?;
             if !addr.ip().is_loopback() {
-                eprintln!("Aviso: escuchando en {addr} sin TLS. Úsalo dentro de una red de confianza (p. ej. Tailscale) o detrás de un proxy HTTPS.");
+                eprintln!("Aviso: escuchando en {addr} sin TLS. Úsalo dentro de una red de confianza o detrás de Cloudflare Tunnel.");
             }
+            let _tunnel = match (no_tunnel, v.cloud_setup()?) {
+                (false, Some(cloud)) => Some(setup::start_tunnel(&cloud)?),
+                _ => None,
+            };
             let state = server::AppState {
                 handler: mcp::McpHandler::new(v),
                 allow_browser_origins,
