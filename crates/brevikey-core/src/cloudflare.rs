@@ -379,23 +379,36 @@ impl CfApi {
         Ok(())
     }
 
-    /// Crea un Service Token. Devuelve (id, client_id, client_secret).
+    /// Crea un Service Token o, si ya existe uno con ese nombre, rota su
+    /// secreto (el client_id se mantiene). Así volver a correr el asistente no
+    /// deja tokens huérfanos. Devuelve (id, client_id, client_secret).
     pub fn create_service_token(
         &self,
         account_id: &str,
         name: &str,
     ) -> Result<(String, String, String)> {
-        let v = self.call(
-            "POST",
-            &format!("/accounts/{account_id}/access/service_tokens"),
-            Some(json!({"name": name, "duration": "forever"})),
-        )?;
-        let g = |k: &str| {
+        let base = format!("/accounts/{account_id}/access/service_tokens");
+        let existing: Vec<Value> = self.list(&base)?;
+        let s = |v: &Value, k: &str| {
             v[k].as_str()
                 .map(str::to_string)
                 .ok_or_else(|| api_err(format!("falta {k}")))
         };
-        Ok((g("id")?, g("client_id")?, g("client_secret")?))
+        if let Some(t) = existing.iter().find(|t| t["name"] == name) {
+            let id = s(t, "id")?;
+            let v = self.call("POST", &format!("{base}/{id}/rotate"), Some(json!({})))?;
+            let client_id = v["client_id"]
+                .as_str()
+                .map(str::to_string)
+                .map_or_else(|| s(t, "client_id"), Ok)?;
+            return Ok((id, client_id, s(&v, "client_secret")?));
+        }
+        let v = self.call(
+            "POST",
+            &base,
+            Some(json!({"name": name, "duration": "forever"})),
+        )?;
+        Ok((s(&v, "id")?, s(&v, "client_id")?, s(&v, "client_secret")?))
     }
 
     /// Crea o actualiza la aplicación de Access para `hostname`, permitiendo
@@ -406,15 +419,29 @@ impl CfApi {
         hostname: &str,
         service_token_id: &str,
     ) -> Result<String> {
-        let policy = self.call(
-            "POST",
-            &format!("/accounts/{account_id}/access/policies"),
-            Some(json!({
-                "name": format!("BreviKey {hostname}"),
-                "decision": "non_identity",
-                "include": [{"service_token": {"token_id": service_token_id}}]
-            })),
-        )?;
+        let policy_name = format!("BreviKey {hostname}");
+        let policy_body = json!({
+            "name": policy_name,
+            "decision": "non_identity",
+            "include": [{"service_token": {"token_id": service_token_id}}]
+        });
+        let policies: Vec<Value> = self.list(&format!("/accounts/{account_id}/access/policies"))?;
+        let policy = match policies
+            .iter()
+            .find(|p| p["name"] == policy_name.as_str())
+            .and_then(|p| p["id"].as_str())
+        {
+            Some(id) => self.call(
+                "PUT",
+                &format!("/accounts/{account_id}/access/policies/{id}"),
+                Some(policy_body),
+            )?,
+            None => self.call(
+                "POST",
+                &format!("/accounts/{account_id}/access/policies"),
+                Some(policy_body),
+            )?,
+        };
         let policy_id = policy["id"]
             .as_str()
             .ok_or_else(|| api_err("política sin id"))?

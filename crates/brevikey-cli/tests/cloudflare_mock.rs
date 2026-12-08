@@ -43,7 +43,35 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
             Json(json!({"success": true, "errors": [], "result": r})),
         )
     };
+    let created = |p: &str| {
+        log.lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, pp, _)| m == "POST" && pp == p)
+            .map(|x| x.2["name"].clone())
+            .collect::<Vec<_>>()
+    };
     match (method.as_str(), path.as_str()) {
+        ("GET", "/accounts/acc1/access/service_tokens") => {
+            let r: Vec<Value> = created("/accounts/acc1/access/service_tokens")
+                .into_iter()
+                .take(1)
+                .map(|n| json!({"id": "st1", "name": n, "client_id": "cid.access"}))
+                .collect();
+            ok(json!(r))
+        }
+        ("POST", "/accounts/acc1/access/service_tokens/st1/rotate") => {
+            ok(json!({"id": "st1", "client_secret": "rotated"}))
+        }
+        ("GET", "/accounts/acc1/access/policies") => {
+            let r: Vec<Value> = created("/accounts/acc1/access/policies")
+                .into_iter()
+                .take(1)
+                .map(|n| json!({"id": "pol1", "name": n}))
+                .collect();
+            ok(json!(r))
+        }
+        ("PUT", "/accounts/acc1/access/policies/pol1") => ok(json!({"id": "pol1"})),
         ("GET", "/user/tokens/verify") => ok(json!({"id": "tok123", "status": "active"})),
         ("GET", "/zones") => ok(
             json!([{"id": "z1", "name": "ejemplo.com", "account": {"id": "acc1", "name": "Mi cuenta"}}]),
@@ -102,6 +130,10 @@ async fn setup_against_mock_api() {
         };
         let mut steps = Vec::new();
         let r = api.run_setup(&opts, |m| steps.push(m.to_string())).unwrap();
+        // Segunda pasada: rota el Service Token y reutiliza la política.
+        let r2 = api.run_setup(&opts, |_| {}).unwrap();
+        assert_eq!(r2.cloud.cf_access_client_id.as_deref(), Some("cid.access"));
+        assert_eq!(r2.cloud.cf_access_client_secret.as_deref(), Some("rotated"));
         (r, steps)
     })
     .await
@@ -150,4 +182,8 @@ async fn setup_against_mock_api() {
     let app = find("POST", "/accounts/acc1/access/apps").unwrap();
     assert_eq!(app["domain"], "keys.ejemplo.com");
     assert_eq!(app["policies"][0]["id"], "pol1");
+    let count = |m: &str, p: &str| log.iter().filter(|(mm, pp, _)| mm == m && pp == p).count();
+    assert_eq!(count("POST", "/accounts/acc1/access/service_tokens"), 1);
+    assert_eq!(count("POST", "/accounts/acc1/access/policies"), 1);
+    assert_eq!(count("PUT", "/accounts/acc1/access/policies/pol1"), 1);
 }
