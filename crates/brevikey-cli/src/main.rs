@@ -1,0 +1,720 @@
+mod mcp;
+mod server;
+mod setup;
+
+use std::io::{IsTerminal, Read, Write};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use anyhow::{bail, Context, Result};
+use brevikey_core::{
+    backup::BackupClient, paths, BackupConfig, EntryUpdate, NewEntry, Scope, Vault,
+};
+use clap::{Parser, Subcommand};
+use serde_json::json;
+use zeroize::Zeroizing;
+
+/// BreviKey: textos cifrados con descripción, para humanos y agentes de IA.
+///
+/// La contraseña maestra se pide de forma interactiva o se lee de la variable
+/// de entorno BREVIKEY_PASSWORD.
+#[derive(Parser)]
+#[command(name = "brevikey", version, about, long_about = None)]
+struct Cli {
+    /// Ruta del archivo de la bóveda (por defecto en el directorio de datos del usuario).
+    #[arg(long, global = true, env = "BREVIKEY_VAULT")]
+    vault: Option<PathBuf>,
+
+    /// Salida en JSON (recomendado para agentes).
+    #[arg(long, global = true)]
+    json: bool,
+
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Crea una bóveda nueva.
+    Init,
+    /// Agrega un texto cifrado con su descripción.
+    Add {
+        /// Nombre único, p. ej. OPENAI_API_KEY.
+        name: String,
+        /// Descripción de lo que es.
+        #[arg(short, long, default_value = "")]
+        description: String,
+        /// Valor a cifrar (si no se da, se lee de stdin o se pide oculto).
+        #[arg(short, long)]
+        value: Option<String>,
+        /// Lee el valor completo desde stdin (admite varias líneas).
+        #[arg(long, conflicts_with = "value")]
+        stdin: bool,
+    },
+    /// Lista los secretos (sin valores).
+    #[command(alias = "ls")]
+    List {
+        /// Filtra por texto en nombre o descripción.
+        query: Option<String>,
+    },
+    /// Imprime el valor descifrado de un secreto.
+    Get { name: String },
+    /// Muestra nombre, descripción, valor y fechas.
+    Show { name: String },
+    /// Edita nombre, descripción y/o valor.
+    Edit {
+        name: String,
+        #[arg(long)]
+        new_name: Option<String>,
+        #[arg(short, long)]
+        description: Option<String>,
+        #[arg(short, long)]
+        value: Option<String>,
+        /// Lee el nuevo valor desde stdin.
+        #[arg(long, conflicts_with = "value")]
+        stdin: bool,
+    },
+    /// Elimina un secreto.
+    #[command(alias = "delete")]
+    Rm {
+        name: String,
+        /// No pedir confirmación.
+        #[arg(short, long)]
+        yes: bool,
+    },
+    /// Copia el valor al portapapeles.
+    Copy {
+        name: String,
+        /// Limpia el portapapeles tras N segundos (0 = no limpiar).
+        #[arg(long, default_value_t = 30)]
+        clear_after: u64,
+    },
+    /// Gestiona tokens de acceso para agentes remotos.
+    #[command(subcommand)]
+    Token(TokenCmd),
+    /// Crea un token y muestra cómo conectar un agente por MCP.
+    Connect {
+        /// Nombre del dispositivo o agente.
+        name: String,
+        /// URL pública del servidor (por defecto, la configurada con `brevikey setup`).
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, default_value = "read-write")]
+        scope: Scope,
+        /// Client ID de un Service Token de Cloudflare Access (opcional).
+        #[arg(long, env = "CF_ACCESS_CLIENT_ID", requires = "cf_access_secret")]
+        cf_access_id: Option<String>,
+        /// Client Secret del Service Token de Cloudflare Access (opcional).
+        #[arg(
+            long,
+            env = "CF_ACCESS_CLIENT_SECRET",
+            hide_env_values = true,
+            requires = "cf_access_id"
+        )]
+        cf_access_secret: Option<String>,
+    },
+    /// Inicia el servidor MCP por HTTP para agentes en otras máquinas.
+    Serve {
+        #[arg(long, default_value = "127.0.0.1", env = "BREVIKEY_HOST")]
+        host: String,
+        /// Puerto local (por defecto el configurado con `brevikey setup`, o 7878).
+        #[arg(long, env = "BREVIKEY_PORT")]
+        port: Option<u16>,
+        /// Acepta peticiones con cabecera Origin (clientes MCP en navegador).
+        #[arg(long)]
+        allow_browser_origins: bool,
+        /// No levantar Cloudflare Tunnel aunque esté configurado.
+        #[arg(long)]
+        no_tunnel: bool,
+    },
+    /// Asistente guiado: crea la bóveda y configura Cloudflare (R2, túnel, DNS y Access).
+    Setup(setup::SetupArgs),
+    /// Servidor MCP por stdio (para agentes en esta misma máquina).
+    Mcp,
+    /// Respaldos en la nube.
+    #[command(subcommand)]
+    Backup(BackupCmd),
+    /// Cambia la contraseña maestra.
+    Passwd,
+    /// Muestra la ruta de la bóveda.
+    Where,
+}
+
+#[derive(Subcommand)]
+enum TokenCmd {
+    /// Crea un token (se muestra una sola vez).
+    Create {
+        name: String,
+        #[arg(long, default_value = "read-write")]
+        scope: Scope,
+    },
+    /// Lista los tokens.
+    List,
+    /// Revoca un token por nombre o id.
+    Revoke { name: String },
+}
+
+#[derive(Subcommand)]
+enum BackupCmd {
+    /// Configura el proveedor de respaldo.
+    #[command(subcommand)]
+    Config(BackupProvider),
+    /// Muestra la configuración actual (sin credenciales).
+    Status,
+    /// Sube un respaldo cifrado ahora.
+    Now,
+    /// Lista los respaldos disponibles.
+    List,
+    /// Restaura un respaldo (por defecto el más reciente).
+    Restore {
+        /// Nombre del objeto (p. ej. vault-20261208T170000Z.bkv).
+        key: Option<String>,
+        #[arg(short, long)]
+        yes: bool,
+        /// Credenciales de R2 para restaurar en una máquina sin bóveda.
+        #[command(flatten)]
+        r2: Option<R2Args>,
+    },
+    /// Quita la configuración de respaldo.
+    Disable,
+}
+
+#[derive(Subcommand)]
+enum BackupProvider {
+    /// Cloudflare R2.
+    R2(R2Args),
+    /// AWS S3 (próximamente).
+    S3,
+}
+
+#[derive(clap::Args, Clone)]
+struct R2Args {
+    #[arg(long = "account-id", env = "R2_ACCOUNT_ID")]
+    account_id: Option<String>,
+    #[arg(long, env = "R2_BUCKET")]
+    bucket: Option<String>,
+    #[arg(long = "access-key-id", env = "R2_ACCESS_KEY_ID")]
+    access_key_id: Option<String>,
+    /// Si no se da, se pide de forma oculta.
+    #[arg(
+        long = "secret-access-key",
+        env = "R2_SECRET_ACCESS_KEY",
+        hide_env_values = true
+    )]
+    secret_access_key: Option<String>,
+    #[arg(long, default_value = "brevikey/")]
+    prefix: String,
+}
+
+impl R2Args {
+    fn into_config(self) -> Result<BackupConfig> {
+        let req = |v: Option<String>, n: &str| {
+            v.filter(|s| !s.is_empty())
+                .with_context(|| format!("falta --{n}"))
+        };
+        let secret = match self.secret_access_key {
+            Some(s) => s,
+            None => rpassword::prompt_password("R2 Secret Access Key: ")?,
+        };
+        Ok(BackupConfig::CloudflareR2 {
+            account_id: req(self.account_id, "account-id")?,
+            bucket: req(self.bucket, "bucket")?,
+            access_key_id: req(self.access_key_id, "access-key-id")?,
+            secret_access_key: req(Some(secret), "secret-access-key")?,
+            prefix: self.prefix,
+        })
+    }
+}
+
+pub(crate) fn password(prompt: &str) -> Result<Zeroizing<String>> {
+    if let Ok(p) = std::env::var("BREVIKEY_PASSWORD") {
+        return Ok(Zeroizing::new(p));
+    }
+    if !std::io::stdin().is_terminal() && !std::io::stderr().is_terminal() {
+        bail!("no hay terminal para pedir la contraseña; define BREVIKEY_PASSWORD");
+    }
+    Ok(Zeroizing::new(rpassword::prompt_password(prompt)?))
+}
+
+pub(crate) fn new_password() -> Result<Zeroizing<String>> {
+    if let Ok(p) = std::env::var("BREVIKEY_PASSWORD") {
+        return Ok(Zeroizing::new(p));
+    }
+    let a = Zeroizing::new(rpassword::prompt_password("Nueva contraseña maestra: ")?);
+    let b = Zeroizing::new(rpassword::prompt_password("Repite la contraseña: ")?);
+    if *a != *b {
+        bail!("las contraseñas no coinciden");
+    }
+    if a.chars().count() < 8 {
+        bail!("usa al menos 8 caracteres");
+    }
+    Ok(a)
+}
+
+fn read_value(value: Option<String>, stdin: bool, prompt: &str) -> Result<Option<String>> {
+    if let Some(v) = value {
+        return Ok(Some(v));
+    }
+    if stdin || !std::io::stdin().is_terminal() {
+        let mut s = String::new();
+        std::io::stdin().read_to_string(&mut s)?;
+        // Quita un único salto de línea final (típico de `echo`).
+        if s.ends_with('\n') {
+            s.pop();
+            if s.ends_with('\r') {
+                s.pop();
+            }
+        }
+        return Ok(Some(s));
+    }
+    Ok(Some(rpassword::prompt_password(prompt)?))
+}
+
+fn confirm(msg: &str) -> Result<bool> {
+    if !std::io::stdin().is_terminal() {
+        bail!("{msg}: usa --yes para confirmar en modo no interactivo");
+    }
+    eprint!("{msg} [s/N]: ");
+    std::io::stderr().flush()?;
+    let mut s = String::new();
+    std::io::stdin().read_line(&mut s)?;
+    Ok(matches!(
+        s.trim().to_lowercase().as_str(),
+        "s" | "si" | "sí" | "y" | "yes"
+    ))
+}
+
+pub(crate) fn print_json(v: &serde_json::Value) {
+    println!("{}", serde_json::to_string_pretty(v).unwrap_or_default());
+}
+
+fn main() {
+    if let Err(e) = run() {
+        let cli_json = std::env::args().any(|a| a == "--json");
+        if cli_json {
+            print_json(&json!({"ok": false, "error": format!("{e:#}")}));
+        } else {
+            eprintln!("error: {e:#}");
+        }
+        std::process::exit(1);
+    }
+}
+
+fn run() -> Result<()> {
+    let cli = Cli::parse();
+    let path = cli.vault.clone().unwrap_or_else(paths::vault_path);
+    let j = cli.json;
+    let open = || -> Result<Vault> {
+        if !path.exists() {
+            bail!(
+                "no hay bóveda en {}; ejecuta `brevikey init`",
+                path.display()
+            );
+        }
+        let pw = password("Contraseña maestra: ")?;
+        Ok(Vault::unlock(&path, &pw)?)
+    };
+
+    match cli.cmd {
+        Cmd::Where => println!("{}", path.display()),
+        Cmd::Init => {
+            if path.exists() {
+                bail!("ya existe una bóveda en {}", path.display());
+            }
+            let pw = new_password()?;
+            Vault::init(&path, &pw)?;
+            if j {
+                print_json(&json!({"ok": true, "path": path}));
+            } else {
+                println!("Bóveda creada en {}", path.display());
+            }
+        }
+        Cmd::Add {
+            name,
+            description,
+            value,
+            stdin,
+        } => {
+            let mut v = open()?;
+            let value = read_value(value, stdin, "Valor (oculto): ")?.unwrap_or_default();
+            let e = v.add(NewEntry {
+                name,
+                description,
+                value,
+            })?;
+            if j {
+                print_json(&json!({"ok": true, "id": e.id, "name": e.name}));
+            } else {
+                println!("Guardado '{}' ({})", e.name, e.id);
+            }
+        }
+        Cmd::List { query } => {
+            let mut v = open()?;
+            let list = match query {
+                Some(q) => v.search(&q)?,
+                None => v.list()?,
+            };
+            if j {
+                print_json(&json!(list));
+            } else if list.is_empty() {
+                println!("(sin secretos)");
+            } else {
+                let w = list
+                    .iter()
+                    .map(|e| e.name.chars().count())
+                    .max()
+                    .unwrap_or(4)
+                    .max(6);
+                println!("{:<12}  {:<w$}  DESCRIPCIÓN", "ID", "NOMBRE");
+                for e in list {
+                    println!("{:<12}  {:<w$}  {}", e.id, e.name, e.description);
+                }
+            }
+        }
+        Cmd::Get { name } => {
+            let e = open()?.get(&name)?;
+            if j {
+                print_json(
+                    &json!({"id": e.id, "name": e.name, "description": e.description, "value": e.value}),
+                );
+            } else {
+                print!("{}", e.value);
+                if std::io::stdout().is_terminal() {
+                    println!();
+                }
+            }
+        }
+        Cmd::Show { name } => {
+            let e = open()?.get(&name)?;
+            if j {
+                print_json(
+                    &json!({"id": e.id, "name": e.name, "description": e.description, "value": e.value,
+                    "created_at": e.created_at, "updated_at": e.updated_at}),
+                );
+            } else {
+                println!("Nombre:       {}", e.name);
+                println!("ID:           {}", e.id);
+                println!("Descripción:  {}", e.description);
+                println!("Creado:       {}", e.created_at.to_rfc3339());
+                println!("Actualizado:  {}", e.updated_at.to_rfc3339());
+                println!("Valor:\n{}", e.value);
+            }
+        }
+        Cmd::Edit {
+            name,
+            new_name,
+            description,
+            value,
+            stdin,
+        } => {
+            let mut v = open()?;
+            let value = if value.is_some() || stdin {
+                read_value(value, stdin, "")?
+            } else {
+                None
+            };
+            if new_name.is_none() && description.is_none() && value.is_none() {
+                bail!("indica al menos --new-name, --description, --value o --stdin");
+            }
+            let e = v.update(
+                &name,
+                EntryUpdate {
+                    name: new_name,
+                    description,
+                    value,
+                },
+            )?;
+            if j {
+                print_json(&json!({"ok": true, "id": e.id, "name": e.name}));
+            } else {
+                println!("Actualizado '{}'", e.name);
+            }
+        }
+        Cmd::Rm { name, yes } => {
+            let mut v = open()?;
+            let e = v.get(&name)?;
+            if !yes && !confirm(&format!("¿Eliminar '{}'?", e.name))? {
+                println!("Cancelado");
+                return Ok(());
+            }
+            let s = v.remove(&e.id)?;
+            if j {
+                print_json(&json!({"ok": true, "deleted": s.name}));
+            } else {
+                println!("Eliminado '{}'", s.name);
+            }
+        }
+        Cmd::Copy { name, clear_after } => {
+            let e = open()?.get(&name)?;
+            let mut cb = arboard::Clipboard::new().context("no se pudo abrir el portapapeles")?;
+            cb.set_text(e.value.clone()).context("no se pudo copiar")?;
+            if j {
+                print_json(&json!({"ok": true, "copied": e.name, "clear_after": clear_after}));
+            } else {
+                println!("Copiado '{}' al portapapeles", e.name);
+            }
+            if clear_after > 0 {
+                if !j {
+                    eprintln!("Se limpiará en {clear_after} s (Ctrl+C para dejarlo)…");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(clear_after));
+                if cb.get_text().ok().as_deref() == Some(e.value.as_str()) {
+                    let _ = cb.set_text(String::new());
+                }
+            }
+        }
+        Cmd::Token(t) => {
+            let mut v = open()?;
+            match t {
+                TokenCmd::Create { name, scope } => {
+                    let (info, plain) = v.create_token(&name, scope)?;
+                    if j {
+                        print_json(&json!({"ok": true, "token": plain, "info": info}));
+                    } else {
+                        println!("Token '{}' ({}) creado. Guárdalo, no se volverá a mostrar:\n\n  {plain}\n", info.name, info.scope);
+                    }
+                }
+                TokenCmd::List => {
+                    let list = v.list_tokens()?;
+                    if j {
+                        print_json(&json!(list));
+                    } else if list.is_empty() {
+                        println!("(sin tokens)");
+                    } else {
+                        for t in list {
+                            println!(
+                                "{:<12}  {:<20}  {:<10}  {}",
+                                t.id,
+                                t.name,
+                                t.scope.to_string(),
+                                t.created_at.to_rfc3339()
+                            );
+                        }
+                    }
+                }
+                TokenCmd::Revoke { name } => {
+                    let t = v.revoke_token(&name)?;
+                    if j {
+                        print_json(&json!({"ok": true, "revoked": t}));
+                    } else {
+                        println!("Token '{}' revocado", t.name);
+                    }
+                }
+            }
+        }
+        Cmd::Connect {
+            name,
+            url,
+            scope,
+            cf_access_id,
+            cf_access_secret,
+        } => {
+            let mut v = open()?;
+            let cloud = v.cloud_setup()?;
+            let url = url
+                .or_else(|| cloud.as_ref().map(|c| c.public_url()))
+                .unwrap_or_else(|| "http://127.0.0.1:7878".into());
+            let cf = match (cf_access_id, cf_access_secret) {
+                (Some(i), Some(s)) => Some((i, s)),
+                _ => cloud.as_ref().and_then(|c| {
+                    Some((
+                        c.cf_access_client_id.clone()?,
+                        c.cf_access_client_secret.clone()?,
+                    ))
+                }),
+            };
+            let (info, plain) = v.create_token(&name, scope)?;
+            setup::print_connection(&info, &plain, &url, cf, j)?;
+        }
+        Cmd::Setup(args) => setup::run(args, &path, j)?,
+        Cmd::Serve {
+            host,
+            port,
+            allow_browser_origins,
+            no_tunnel,
+        } => {
+            let mut v = open()?;
+            let cloud = v.cloud_setup()?;
+            let port = port
+                .or(cloud.as_ref().map(|c| c.local_port))
+                .unwrap_or(7878);
+            let addr: SocketAddr = format!("{host}:{port}")
+                .parse()
+                .context("host/puerto inválidos")?;
+            if !addr.ip().is_loopback() {
+                eprintln!("Aviso: escuchando en {addr} sin TLS. Úsalo dentro de una red de confianza o detrás de Cloudflare Tunnel.");
+            }
+            let _tunnel = match (no_tunnel, cloud) {
+                (false, Some(cloud)) => Some(setup::start_tunnel(&cloud)?),
+                _ => None,
+            };
+            let state = server::AppState {
+                handler: mcp::McpHandler::new(v),
+                allow_browser_origins,
+            };
+            tokio::runtime::Runtime::new()?.block_on(server::serve_http(state, addr))?;
+        }
+        Cmd::Mcp => {
+            let v = open()?;
+            tokio::runtime::Runtime::new()?
+                .block_on(server::serve_stdio(mcp::McpHandler::new(v)))?;
+        }
+        Cmd::Backup(b) => backup(b, &path, j, open)?,
+        Cmd::Passwd => {
+            if !path.exists() {
+                bail!(
+                    "no hay bóveda en {}; ejecuta `brevikey init`",
+                    path.display()
+                );
+            }
+            let old = password("Contraseña actual: ")?;
+            let mut v = Vault::unlock(&path, &old)?;
+            let new = new_password_interactive()?;
+            v.change_password(&old, &new)?;
+            println!("Contraseña cambiada");
+        }
+    }
+    Ok(())
+}
+
+fn new_password_interactive() -> Result<Zeroizing<String>> {
+    let a = match std::env::var("BREVIKEY_NEW_PASSWORD") {
+        Ok(p) => Zeroizing::new(p),
+        Err(_) => {
+            let a = Zeroizing::new(rpassword::prompt_password("Nueva contraseña maestra: ")?);
+            let b = Zeroizing::new(rpassword::prompt_password("Repite la contraseña: ")?);
+            if *a != *b {
+                bail!("las contraseñas no coinciden");
+            }
+            a
+        }
+    };
+    if a.chars().count() < 8 {
+        bail!("usa al menos 8 caracteres");
+    }
+    Ok(a)
+}
+
+fn backup(
+    cmd: BackupCmd,
+    path: &std::path::Path,
+    j: bool,
+    open: impl Fn() -> Result<Vault>,
+) -> Result<()> {
+    let client_for = |v: &mut Vault| -> Result<BackupClient> {
+        let cfg = v
+            .backup_config()?
+            .context("no hay respaldo configurado; usa `brevikey backup config r2 …`")?;
+        Ok(BackupClient::new(&cfg)?)
+    };
+    match cmd {
+        BackupCmd::Config(BackupProvider::S3) => {
+            bail!("AWS S3 estará disponible próximamente. Por ahora usa Cloudflare R2: `brevikey backup config r2`")
+        }
+        BackupCmd::Config(BackupProvider::R2(args)) => {
+            let mut v = open()?;
+            let cfg = args.into_config()?;
+            v.set_backup_config(Some(cfg.clone()))?;
+            if j {
+                print_json(&json!({"ok": true}));
+            } else {
+                println!("Respaldo configurado: {cfg:?}. Las credenciales quedan cifradas dentro de la bóveda.");
+            }
+        }
+        BackupCmd::Disable => {
+            open()?.set_backup_config(None)?;
+            println!("Respaldo desactivado");
+        }
+        BackupCmd::Status => {
+            let cfg = open()?.backup_config()?;
+            let desc = match &cfg {
+                Some(BackupConfig::CloudflareR2 {
+                    account_id,
+                    bucket,
+                    prefix,
+                    ..
+                }) => {
+                    json!({"provider": "cloudflare_r2", "account_id": account_id, "bucket": bucket, "prefix": prefix})
+                }
+                Some(BackupConfig::AwsS3) => json!({"provider": "aws_s3"}),
+                None => json!(null),
+            };
+            if j {
+                print_json(
+                    &json!({"backup": desc, "providers": brevikey_core::backup::PROVIDERS.iter()
+                    .map(|(id, label, ok)| json!({"id": id, "label": label, "available": ok})).collect::<Vec<_>>()}),
+                );
+            } else {
+                match cfg {
+                    Some(c) => println!("{c:?}"),
+                    None => println!("Sin respaldo configurado. Proveedores: Cloudflare R2, AWS S3 (próximamente)."),
+                }
+            }
+        }
+        BackupCmd::Now => {
+            let mut v = open()?;
+            let client = client_for(&mut v)?;
+            let key = client.upload(&v.encrypted_bytes()?)?;
+            if j {
+                print_json(&json!({"ok": true, "key": key}));
+            } else {
+                println!("Respaldo subido: {key}");
+            }
+        }
+        BackupCmd::List => {
+            let mut v = open()?;
+            let list = client_for(&mut v)?.list()?;
+            if j {
+                print_json(&json!(list));
+            } else {
+                for o in list {
+                    println!(
+                        "{:<50}  {:>8}  {}",
+                        o.key,
+                        o.size.unwrap_or(0),
+                        o.last_modified.unwrap_or_default()
+                    );
+                }
+            }
+        }
+        BackupCmd::Restore { key, yes, r2 } => {
+            let has_r2_args = r2.as_ref().is_some_and(|a| a.account_id.is_some());
+            if path.exists() && !has_r2_args {
+                let mut v = open()?;
+                let client = client_for(&mut v)?;
+                let bytes = client.download(key.as_deref())?;
+                let pw = password("Contraseña del respaldo: ")?;
+                let n = brevikey_core::vault::verify_bytes(&bytes, &pw)?;
+                if !yes
+                    && !confirm(&format!(
+                        "El respaldo tiene {n} secretos. ¿Reemplazar la bóveda actual?"
+                    ))?
+                {
+                    println!("Cancelado");
+                    return Ok(());
+                }
+                v.replace_with(&bytes, &pw)?;
+                println!(
+                    "Restaurado ({n} secretos). La bóveda anterior quedó en {}.prev",
+                    path.display()
+                );
+            } else {
+                let cfg = r2.context("no hay bóveda local: pasa las credenciales de R2 (--account-id, --bucket, …)")?.into_config()?;
+                let bytes = BackupClient::new(&cfg)?.download(key.as_deref())?;
+                let pw = password("Contraseña del respaldo: ")?;
+                if path.exists() {
+                    eprintln!("Ahora la contraseña de la bóveda local que se va a reemplazar.");
+                    let mut v = open()?;
+                    if !yes && !confirm("¿Reemplazar la bóveda actual?")? {
+                        return Ok(());
+                    }
+                    v.replace_with(&bytes, &pw)?;
+                } else {
+                    brevikey_core::vault::restore_new(path, &bytes, &pw)?;
+                }
+                println!("Restaurado en {}", path.display());
+            }
+        }
+    }
+    Ok(())
+}

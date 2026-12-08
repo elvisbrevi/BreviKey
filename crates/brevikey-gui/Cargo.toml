@@ -1,0 +1,16 @@
+[package]
+name = "brevikey-gui"
+description = "Interfaz de escritorio de BreviKey (gpui)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "brevikey-gui"
+path = "src/main.rs"
+
+[dependencies]
+brevikey-core.workspace = true
+anyhow.workspace = true
+gpui-kit = "0.13"
+zeroize = "1"
