@@ -8,7 +8,7 @@ con una descripción de lo que es. Pensado para dos tipos de usuario:
 
 Se instala en **una sola máquina**, que actúa como servidor. Los agentes de otras máquinas se
 conectan por MCP con un token, sin instalar nada. Los respaldos van a **Cloudflare R2**
-(AWS S3 llegará pronto).
+o **AWS S3**.
 
 | Detalle | Respaldo |
 |---|---|
@@ -31,7 +31,7 @@ brevikey setup
    - un Cloudflare Tunnel apuntando a `localhost:7878`,
    - el registro DNS del subdominio,
    - una aplicación de Cloudflare Access con un Service Token.
-4. Descarga `cloudflared` si no lo tienes.
+4. Descarga `cloudflared` si no lo tienes (verifica su SHA-256 con el que publica GitHub).
 5. Opcionalmente crea la conexión de tu primer agente y te da el comando para pegar.
 
 Después solo deja corriendo `brevikey serve` (levanta también el túnel) y conecta más agentes
@@ -58,7 +58,10 @@ skill/brevikey         skill para agentes (SKILL.md)
 
 ## Instalación
 
-Requiere Rust estable reciente (probado con 1.100).
+Lo más rápido es bajar los binarios de Linux, macOS o Windows desde
+[Releases](https://github.com/elvisbrevi/BreviKey/releases) (cada archivo trae su `.sha256`).
+
+Para compilar desde el código se requiere Rust estable reciente (probado con 1.100).
 
 ```bash
 cargo install --path crates/brevikey-cli      # instala `brevikey`
@@ -129,6 +132,38 @@ brevikey token revoke laptop
 Herramientas MCP: `list_secrets`, `get_secret`, y con permiso de escritura `add_secret`,
 `update_secret` y `delete_secret`.
 
+### Dejarlo corriendo como servicio (systemd)
+
+`serve` necesita la contraseña maestra sin terminal. Guárdala en un archivo que solo lea tu
+usuario y crea una unidad de usuario:
+
+```bash
+mkdir -p ~/.config/brevikey ~/.config/systemd/user
+install -m 600 /dev/null ~/.config/brevikey/env
+echo 'BREVIKEY_PASSWORD=tu-contraseña' > ~/.config/brevikey/env
+
+cat > ~/.config/systemd/user/brevikey.service <<'UNIT'
+[Unit]
+Description=BreviKey (servidor MCP)
+After=network-online.target
+
+[Service]
+EnvironmentFile=%h/.config/brevikey/env
+ExecStart=%h/.cargo/bin/brevikey serve
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+UNIT
+
+systemctl --user daemon-reload
+systemctl --user enable --now brevikey
+loginctl enable-linger "$USER"   # que arranque sin iniciar sesión
+journalctl --user -u brevikey -f
+```
+
+`serve` levanta también el túnel de `brevikey setup` y termina limpio con SIGTERM.
+
 ### Exponerlo fuera de tu red a mano: Cloudflare Tunnel
 
 `brevikey setup` hace todo esto por ti. Si prefieres hacerlo a mano:
@@ -173,6 +208,8 @@ el MCP sin exponer valores.
 ```bash
 brevikey backup config r2 --account-id <ID> --bucket <BUCKET> --access-key-id <KEY>
 # (pide el Secret Access Key de forma oculta)
+# o AWS S3:
+brevikey backup config s3 --region us-east-1 --bucket <BUCKET> --access-key-id <KEY>
 brevikey backup now          # sube vault-<fecha>.bkv y actualiza latest.bkv
 brevikey backup list
 brevikey backup restore      # restaura el último (deja la bóveda anterior como .prev)
@@ -182,16 +219,18 @@ En una máquina nueva, sin bóveda:
 
 ```bash
 brevikey backup restore --account-id … --bucket … --access-key-id … --secret-access-key …
+brevikey backup restore --region … --bucket … --access-key-id … --secret-access-key …   # S3
 ```
 
-`brevikey backup config s3` responde que AWS S3 llegará pronto. Desde la GUI, el botón
-"Respaldo en la nube" hace lo mismo.
+Con un respaldo configurado, `brevikey serve` sube uno automáticamente cada 60 minutos si la
+bóveda cambió (`--backup-every <minutos>`, `0` lo desactiva). Desde la GUI, el botón
+"Respaldo en la nube" hace lo mismo que estos comandos.
 
 ## Seguridad
 
 - La contraseña maestra pasa por **Argon2id** (64 MiB, 3 iteraciones) y la clave resultante
   cifra una clave de datos aleatoria de 256 bits.
-- Toda la bóveda (nombres, descripciones, valores, tokens y credenciales de R2) se cifra con
+- Toda la bóveda (nombres, descripciones, valores, tokens y credenciales de respaldo) se cifra con
   **XChaCha20-Poly1305** en un solo archivo, con escritura atómica y permisos `0600`.
 - De los tokens de agente solo se guarda su hash SHA-256, dentro de la bóveda cifrada. Un token
   inválido espera 500 ms antes de responder, para frenar la fuerza bruta.

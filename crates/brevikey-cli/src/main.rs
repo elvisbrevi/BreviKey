@@ -126,6 +126,10 @@ enum Cmd {
         /// No levantar Cloudflare Tunnel aunque esté configurado.
         #[arg(long)]
         no_tunnel: bool,
+        /// Minutos entre respaldos automáticos (solo si hubo cambios y hay respaldo
+        /// configurado). 0 los desactiva.
+        #[arg(long, default_value_t = 60, env = "BREVIKEY_BACKUP_EVERY")]
+        backup_every: u64,
     },
     /// Asistente guiado: crea la bóveda y configura Cloudflare (R2, túnel, DNS y Access).
     Setup(setup::SetupArgs),
@@ -174,6 +178,9 @@ enum BackupCmd {
         /// Credenciales de R2 para restaurar en una máquina sin bóveda.
         #[command(flatten)]
         r2: Option<R2Args>,
+        /// Región de AWS: restaura desde S3 en vez de R2 (con --bucket, --access-key-id, …).
+        #[arg(long, conflicts_with = "account_id")]
+        region: Option<String>,
     },
     /// Quita la configuración de respaldo.
     Disable,
@@ -183,8 +190,8 @@ enum BackupCmd {
 enum BackupProvider {
     /// Cloudflare R2.
     R2(R2Args),
-    /// AWS S3 (próximamente).
-    S3,
+    /// AWS S3.
+    S3(S3Args),
 }
 
 #[derive(clap::Args, Clone)]
@@ -204,6 +211,41 @@ struct R2Args {
     secret_access_key: Option<String>,
     #[arg(long, default_value = "brevikey/")]
     prefix: String,
+}
+
+#[derive(clap::Args, Clone)]
+struct S3Args {
+    #[arg(long, env = "AWS_REGION")]
+    region: String,
+    #[arg(long, env = "S3_BUCKET")]
+    bucket: String,
+    #[arg(long = "access-key-id", env = "AWS_ACCESS_KEY_ID")]
+    access_key_id: String,
+    /// Si no se da, se pide de forma oculta.
+    #[arg(
+        long = "secret-access-key",
+        env = "AWS_SECRET_ACCESS_KEY",
+        hide_env_values = true
+    )]
+    secret_access_key: Option<String>,
+    #[arg(long, default_value = "brevikey/")]
+    prefix: String,
+}
+
+impl S3Args {
+    fn into_config(self) -> Result<BackupConfig> {
+        let secret = match self.secret_access_key.filter(|s| !s.is_empty()) {
+            Some(s) => s,
+            None => rpassword::prompt_password("AWS Secret Access Key: ")?,
+        };
+        Ok(BackupConfig::AwsS3 {
+            region: self.region,
+            bucket: self.bucket,
+            access_key_id: self.access_key_id,
+            secret_access_key: secret,
+            prefix: self.prefix,
+        })
+    }
 }
 
 impl R2Args {
@@ -532,6 +574,7 @@ fn run() -> Result<()> {
             port,
             allow_browser_origins,
             no_tunnel,
+            backup_every,
         } => {
             let mut v = open()?;
             let cloud = v.cloud_setup()?;
@@ -552,7 +595,14 @@ fn run() -> Result<()> {
                 handler: mcp::McpHandler::new(v),
                 allow_browser_origins,
             };
-            tokio::runtime::Runtime::new()?.block_on(server::serve_http(state, addr))?;
+            let rt = tokio::runtime::Runtime::new()?;
+            if backup_every > 0 {
+                rt.spawn(server::auto_backup(
+                    state.handler.vault.clone(),
+                    std::time::Duration::from_secs(backup_every * 60),
+                ));
+            }
+            rt.block_on(server::serve_http(state, addr))?;
         }
         Cmd::Mcp => {
             let v = open()?;
@@ -604,16 +654,16 @@ fn backup(
     let client_for = |v: &mut Vault| -> Result<BackupClient> {
         let cfg = v
             .backup_config()?
-            .context("no hay respaldo configurado; usa `brevikey backup config r2 …`")?;
+            .context("no hay respaldo configurado; usa `brevikey backup config r2|s3 …`")?;
         Ok(BackupClient::new(&cfg)?)
     };
     match cmd {
-        BackupCmd::Config(BackupProvider::S3) => {
-            bail!("AWS S3 estará disponible próximamente. Por ahora usa Cloudflare R2: `brevikey backup config r2`")
-        }
-        BackupCmd::Config(BackupProvider::R2(args)) => {
+        BackupCmd::Config(provider) => {
             let mut v = open()?;
-            let cfg = args.into_config()?;
+            let cfg = match provider {
+                BackupProvider::R2(args) => args.into_config()?,
+                BackupProvider::S3(args) => args.into_config()?,
+            };
             v.set_backup_config(Some(cfg.clone()))?;
             if j {
                 print_json(&json!({"ok": true}));
@@ -636,7 +686,14 @@ fn backup(
                 }) => {
                     json!({"provider": "cloudflare_r2", "account_id": account_id, "bucket": bucket, "prefix": prefix})
                 }
-                Some(BackupConfig::AwsS3) => json!({"provider": "aws_s3"}),
+                Some(BackupConfig::AwsS3 {
+                    region,
+                    bucket,
+                    prefix,
+                    ..
+                }) => {
+                    json!({"provider": "aws_s3", "region": region, "bucket": bucket, "prefix": prefix})
+                }
                 None => json!(null),
             };
             if j {
@@ -647,7 +704,7 @@ fn backup(
             } else {
                 match cfg {
                     Some(c) => println!("{c:?}"),
-                    None => println!("Sin respaldo configurado. Proveedores: Cloudflare R2, AWS S3 (próximamente)."),
+                    None => println!("Sin respaldo configurado. Proveedores: Cloudflare R2 (`backup config r2`), AWS S3 (`backup config s3`)."),
                 }
             }
         }
@@ -677,9 +734,14 @@ fn backup(
                 }
             }
         }
-        BackupCmd::Restore { key, yes, r2 } => {
+        BackupCmd::Restore {
+            key,
+            yes,
+            r2,
+            region,
+        } => {
             let has_r2_args = r2.as_ref().is_some_and(|a| a.account_id.is_some());
-            if path.exists() && !has_r2_args {
+            if path.exists() && !has_r2_args && region.is_none() {
                 let mut v = open()?;
                 let client = client_for(&mut v)?;
                 let bytes = client.download(key.as_deref())?;
@@ -699,7 +761,18 @@ fn backup(
                     path.display()
                 );
             } else {
-                let cfg = r2.context("no hay bóveda local: pasa las credenciales de R2 (--account-id, --bucket, …)")?.into_config()?;
+                let args = r2.context("no hay bóveda local: pasa las credenciales de R2 (--account-id, --bucket, …) o de S3 (--region, --bucket, …)")?;
+                let cfg = match region {
+                    Some(region) => S3Args {
+                        region,
+                        bucket: args.bucket.context("falta --bucket")?,
+                        access_key_id: args.access_key_id.context("falta --access-key-id")?,
+                        secret_access_key: args.secret_access_key,
+                        prefix: args.prefix,
+                    }
+                    .into_config()?,
+                    None => args.into_config()?,
+                };
                 let bytes = BackupClient::new(&cfg)?.download(key.as_deref())?;
                 let pw = password("Contraseña del respaldo: ")?;
                 if path.exists() {

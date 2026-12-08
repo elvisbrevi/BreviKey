@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::error::{Error, Result};
 
-const RELEASES: &str = "https://github.com/cloudflare/cloudflared/releases/latest/download";
+const LATEST: &str = "https://api.github.com/repos/cloudflare/cloudflared/releases/latest";
 
 fn exe_name() -> &'static str {
     if cfg!(windows) {
@@ -67,15 +67,36 @@ pub fn ensure() -> Result<PathBuf> {
     let dest = managed_path();
     std::fs::create_dir_all(dest.parent().expect("tiene padre"))?;
     let agent = crate::http_agent(Duration::from_secs(300), true);
-    let bytes = agent
-        .get(&format!("{RELEASES}/{name}"))
+    let dl_err = |e: ureq::Error| Error::Cloud(format!("descargando cloudflared: {e}"));
+    let release = agent
+        .get(LATEST)
         .call()
-        .map_err(|e| Error::Cloud(format!("descargando cloudflared: {e}")))?
+        .map_err(dl_err)?
+        .body_mut()
+        .read_to_string()
+        .map_err(dl_err)?;
+    let release: serde_json::Value = serde_json::from_str(&release)
+        .map_err(|e| Error::Cloud(format!("respuesta de GitHub: {e}")))?;
+    let a = release["assets"]
+        .as_array()
+        .and_then(|l| l.iter().find(|a| a["name"] == name))
+        .ok_or_else(|| Error::Cloud(format!("la última versión de cloudflared no trae {name}")))?;
+    let (Some(url), Some(digest)) = (a["browser_download_url"].as_str(), a["digest"].as_str())
+    else {
+        return Err(Error::Cloud(format!(
+            "GitHub no publica la suma SHA-256 de {name}"
+        )));
+    };
+    let bytes = agent
+        .get(url)
+        .call()
+        .map_err(dl_err)?
         .body_mut()
         .with_config()
         .limit(200 * 1024 * 1024)
         .read_to_vec()
-        .map_err(|e| Error::Cloud(format!("descargando cloudflared: {e}")))?;
+        .map_err(dl_err)?;
+    verify_digest(&bytes, digest)?;
     if tgz {
         let tmp = dest.with_extension("tgz");
         std::fs::write(&tmp, &bytes)?;
@@ -105,6 +126,18 @@ pub fn ensure() -> Result<PathBuf> {
     Ok(dest)
 }
 
+/// Compara con el `digest` que GitHub publica para cada asset ("sha256:<hex>").
+fn verify_digest(bytes: &[u8], digest: &str) -> Result<()> {
+    use sha2::{Digest, Sha256};
+    let got = format!("{:x}", Sha256::digest(bytes));
+    match digest.strip_prefix("sha256:") {
+        Some(want) if want.eq_ignore_ascii_case(&got) => Ok(()),
+        _ => Err(Error::Cloud(format!(
+            "la suma SHA-256 de cloudflared no coincide (esperada {digest}, obtenida sha256:{got}); no se instaló"
+        ))),
+    }
+}
+
 /// Comando para correr el túnel. El token va por variable de entorno para que
 /// no aparezca en la lista de procesos.
 pub fn run_command(bin: &Path, tunnel_token: &str) -> Command {
@@ -112,4 +145,17 @@ pub fn run_command(bin: &Path, tunnel_token: &str) -> Command {
     c.args(["tunnel", "--no-autoupdate", "run"])
         .env("TUNNEL_TOKEN", tunnel_token);
     c
+}
+
+#[cfg(test)]
+mod tests {
+    use super::verify_digest;
+
+    #[test]
+    fn digest() {
+        let ok = "sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
+        assert!(verify_digest(b"hello", ok).is_ok());
+        assert!(verify_digest(b"hellO", ok).is_err());
+        assert!(verify_digest(b"hello", "md5:abc").is_err());
+    }
 }
