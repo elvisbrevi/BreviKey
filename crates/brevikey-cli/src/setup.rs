@@ -177,7 +177,7 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         zone,
         hostname: hostname.clone(),
         bucket: args.bucket,
-        local_service: format!("http://localhost:{}", args.port),
+        local_port: args.port,
         access: !args.no_access,
     };
     let res = api.run_setup(&opts, |m| eprintln!("  • {m}"))?;

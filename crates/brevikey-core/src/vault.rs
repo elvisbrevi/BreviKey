@@ -229,7 +229,15 @@ impl Vault {
 
     fn reload(&mut self) -> Result<()> {
         let file = VaultFile::from_bytes(&fs::read(&self.path)?)?;
-        self.data = file.decrypt(&self.dek)?;
+        self.data = match file.decrypt(&self.dek) {
+            Ok(d) => d,
+            // Otra instancia reemplazó la bóveda (p. ej. al restaurar un respaldo
+            // de otra instalación): la clave de datos ya no es la misma.
+            Err(Error::BadPassword) if file.wrapped_key.ct != self.file.wrapped_key.ct => {
+                return Err(Error::VaultReplaced)
+            }
+            Err(e) => return Err(e),
+        };
         self.file = file;
         Ok(())
     }
@@ -241,16 +249,7 @@ impl Vault {
         let tmp = self
             .path
             .with_extension(format!("tmp-{}", std::process::id()));
-        {
-            let mut f = File::create(&tmp)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-        }
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(0o600));
-        }
+        write_private(&tmp, &bytes)?;
         fs::rename(&tmp, &self.path)?;
         Ok(())
     }
@@ -493,8 +492,25 @@ pub fn restore_new(path: &Path, bytes: &[u8], password: &str) -> Result<Vault> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    fs::write(path, bytes)?;
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    write_private(&tmp, bytes)?;
+    fs::rename(&tmp, path)?;
     Vault::unlock(path, password)
+}
+
+/// Escribe un archivo creado ya con permisos 0600 (solo el dueño).
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -573,6 +589,38 @@ mod tests {
         a.add(ne("A", "", "1")).unwrap();
         b.add(ne("B", "", "2")).unwrap();
         assert_eq!(a.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn other_handle_detects_replaced_vault() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.bkv");
+        let mut a = new_vault(&dir);
+        let other = tempfile::tempdir().unwrap();
+        let mut b = new_vault(&other);
+        b.add(ne("B", "", "1")).unwrap();
+        let foreign = b.encrypted_bytes().unwrap();
+        let mut c = Vault::unlock(&path, "pw").unwrap();
+        c.replace_with(&foreign, "pw").unwrap();
+        assert!(matches!(a.list(), Err(Error::VaultReplaced)));
+        assert_eq!(c.list().unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn files_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let v = new_vault(&dir);
+        let mode = fs::metadata(v.path()).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        let bytes = v.encrypted_bytes().unwrap();
+        let p2 = dir.path().join("r.bkv");
+        restore_new(&p2, &bytes, "pw").unwrap();
+        assert_eq!(
+            fs::metadata(&p2).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
     }
 
     #[test]

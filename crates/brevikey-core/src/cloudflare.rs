@@ -15,7 +15,7 @@ use crate::model::BackupConfig;
 
 pub const DEFAULT_API: &str = "https://api.cloudflare.com/client/v4";
 pub const DEFAULT_BUCKET: &str = "brevikey-backups";
-pub const DEFAULT_LOCAL_SERVICE: &str = "http://localhost:7878";
+pub const DEFAULT_PORT: u16 = 7878;
 
 /// Permisos que pide el token. Las claves desconocidas el panel las ignora,
 /// por eso se comprueban luego una a una en [`CfApi::preflight`].
@@ -41,6 +41,13 @@ pub struct CloudSetup {
     pub service_token_id: Option<String>,
     pub cf_access_client_id: Option<String>,
     pub cf_access_client_secret: Option<String>,
+    /// Puerto local al que apunta el túnel (el de `brevikey serve`).
+    #[serde(default = "default_port")]
+    pub local_port: u16,
+}
+
+fn default_port() -> u16 {
+    7878
 }
 
 impl std::fmt::Debug for CloudSetup {
@@ -107,7 +114,8 @@ pub struct SetupOptions {
     /// Nombre completo, p. ej. `keys.midominio.com`.
     pub hostname: String,
     pub bucket: String,
-    pub local_service: String,
+    /// Puerto local de `brevikey serve`.
+    pub local_port: u16,
     /// Proteger con Cloudflare Access (Service Token).
     pub access: bool,
 }
@@ -487,7 +495,12 @@ impl CfApi {
         let tunnel_name = format!("brevikey-{}", opts.hostname.replace('.', "-"));
         progress(&format!("Creando túnel «{tunnel_name}»…"));
         let (tunnel_id, tunnel_token) = self.ensure_tunnel(a, &tunnel_name)?;
-        self.configure_tunnel(a, &tunnel_id, &opts.hostname, &opts.local_service)?;
+        self.configure_tunnel(
+            a,
+            &tunnel_id,
+            &opts.hostname,
+            &format!("http://localhost:{}", opts.local_port),
+        )?;
 
         progress(&format!("Apuntando {} al túnel…", opts.hostname));
         self.upsert_cname(
@@ -506,6 +519,7 @@ impl CfApi {
             service_token_id: None,
             cf_access_client_id: None,
             cf_access_client_secret: None,
+            local_port: opts.local_port,
         };
         if opts.access {
             progress("Protegiendo con Cloudflare Access (Service Token)…");

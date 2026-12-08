@@ -87,26 +87,34 @@ impl BackupClient {
     }
 
     pub fn list(&self) -> Result<Vec<BackupObject>> {
-        let mut action: ListObjectsV2<'_> = self.bucket.list_objects_v2(Some(&self.creds));
-        action.with_prefix(self.prefix.as_str());
-        let url = action.sign(SIGN_TTL);
-        let body = Self::agent()
-            .get(url.as_str())
-            .call()
-            .map_err(err)?
-            .body_mut()
-            .read_to_string()
-            .map_err(err)?;
-        let parsed = ListObjectsV2::parse_response(&body).map_err(err)?;
-        let mut out: Vec<BackupObject> = parsed
-            .contents
-            .into_iter()
-            .map(|c| BackupObject {
+        let agent = Self::agent();
+        let mut out = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let mut action: ListObjectsV2<'_> = self.bucket.list_objects_v2(Some(&self.creds));
+            action.with_prefix(self.prefix.as_str());
+            if let Some(t) = &token {
+                action.with_continuation_token(t.clone());
+            }
+            let url = action.sign(SIGN_TTL);
+            let body = agent
+                .get(url.as_str())
+                .call()
+                .map_err(err)?
+                .body_mut()
+                .read_to_string()
+                .map_err(err)?;
+            let parsed = ListObjectsV2::parse_response(&body).map_err(err)?;
+            out.extend(parsed.contents.into_iter().map(|c| BackupObject {
                 key: c.key,
                 size: c.size,
                 last_modified: c.last_modified,
-            })
-            .collect();
+            }));
+            match parsed.next_continuation_token {
+                Some(t) if !t.is_empty() => token = Some(t),
+                _ => break,
+            }
+        }
         out.sort_by(|a, b| b.key.cmp(&a.key));
         Ok(out)
     }

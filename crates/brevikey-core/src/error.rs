@@ -8,6 +8,8 @@ pub enum Error {
     VaultExists(String),
     #[error("contraseña incorrecta o bóveda dañada")]
     BadPassword,
+    #[error("la bóveda fue reemplazada por otra (p. ej. al restaurar un respaldo); vuelve a desbloquearla")]
+    VaultReplaced,
     #[error("no existe un secreto con nombre o id '{0}'")]
     NotFound(String),
     #[error("ya existe un secreto llamado '{0}'")]

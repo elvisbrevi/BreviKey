@@ -59,6 +59,8 @@ struct BreviKeyApp {
     b_secret: Entity<InputState>,
     b_prefix: Entity<InputState>,
     busy: bool,
+    reload_backup_form: bool,
+    b_restore_pw: Entity<InputState>,
 
     // Asistente de Cloudflare.
     cf_token: Entity<InputState>,
@@ -127,6 +129,13 @@ impl BreviKeyApp {
             b_key: input(window, cx, "Access Key ID", false),
             b_secret: input(window, cx, "Secret Access Key", true),
             b_prefix: input(window, cx, "brevikey/", false),
+            reload_backup_form: false,
+            b_restore_pw: input(
+                window,
+                cx,
+                "Contraseña del respaldo (solo si es distinta a la actual)",
+                true,
+            ),
             cf_token: input(window, cx, "Pega aquí el token de Cloudflare", true),
             cf_sub: cx.new(|cx| InputState::new(window, cx).default_value("keys")),
             cf_agent: input(
@@ -506,6 +515,7 @@ impl BreviKeyApp {
         }
         self.confirm_restore = false;
         let cfg = self.backup_form(cx);
+        let restore_pw = self.b_restore_pw.read(cx).value().to_string();
         self.busy = true;
         self.set_status("Descargando respaldo…", false);
         cx.notify();
@@ -516,13 +526,21 @@ impl BreviKeyApp {
             let r = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                let master = this.master.clone();
+                // El respaldo puede venir de antes de un cambio de contraseña.
+                let pw = if restore_pw.is_empty() {
+                    this.master.clone()
+                } else {
+                    zeroize::Zeroizing::new(restore_pw)
+                };
                 let res = r.and_then(|bytes| match this.vault.as_mut() {
-                    Some(v) => v.replace_with(&bytes, &master),
+                    Some(v) => v.replace_with(&bytes, &pw),
                     None => Ok(()),
                 });
                 match res {
                     Ok(()) => {
+                        // A partir de ahora la contraseña maestra es la del respaldo.
+                        this.master = pw;
+                        this.reload_backup_form = true;
                         this.refresh();
                         this.selected = None;
                         this.set_status(
@@ -599,7 +617,7 @@ impl BreviKeyApp {
             zone,
             hostname,
             bucket: cloudflare::DEFAULT_BUCKET.into(),
-            local_service: cloudflare::DEFAULT_LOCAL_SERVICE.into(),
+            local_port: cloudflare::DEFAULT_PORT,
             access: true,
         };
         self.busy = true;
@@ -634,6 +652,7 @@ impl BreviKeyApp {
                         if let Some(Err(e)) = saved {
                             this.set_status(e.to_string(), true);
                         } else {
+                            this.reload_backup_form = true;
                             this.set_status(format!("Listo: {}", res.cloud.public_url()), false);
                             this.cloud = Some(res.cloud);
                         }
@@ -700,6 +719,16 @@ impl BreviKeyApp {
                 true,
             );
         };
+        let log_path = Self::server_log();
+        let log = match std::fs::File::create(&log_path) {
+            Ok(f) => f,
+            Err(e) => {
+                return self.set_status(
+                    format!("No se pudo crear {}: {e}", log_path.display()),
+                    true,
+                )
+            }
+        };
         let child = std::process::Command::new(cli)
             .arg("--vault")
             .arg(&self.path)
@@ -707,26 +736,77 @@ impl BreviKeyApp {
             .env("BREVIKEY_PASSWORD", self.master.as_str())
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
+            .stderr(log)
             .spawn();
         match child {
             Ok(c) => {
                 self.server = Some(c);
-                self.set_status(
-                    "Servidor MCP y túnel en marcha mientras la app esté abierta y desbloqueada",
-                    false,
-                );
+                self.set_status("Iniciando servidor…", false);
+                // Comprueba que no haya terminado al arrancar (contraseña, puerto ocupado…).
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.check_server() {
+                            this.set_status(
+                                "Servidor MCP y túnel en marcha mientras la app esté abierta y desbloqueada",
+                                false,
+                            );
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             Err(e) => self.set_status(format!("No se pudo iniciar el servidor: {e}"), true),
         }
         cx.notify();
     }
 
-    fn stop_server(&mut self) {
-        if let Some(mut c) = self.server.take() {
-            let _ = c.kill();
-            let _ = c.wait();
+    fn server_log() -> PathBuf {
+        paths::home_dir().join("serve.log")
+    }
+
+    /// Devuelve `true` si el servidor sigue vivo. Si terminó, muestra el motivo.
+    fn check_server(&mut self) -> bool {
+        let Some(c) = self.server.as_mut() else {
+            return false;
+        };
+        match c.try_wait() {
+            Ok(None) => true,
+            _ => {
+                self.server = None;
+                let log = std::fs::read_to_string(Self::server_log()).unwrap_or_default();
+                let last = log
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("sin detalles");
+                self.set_status(format!("El servidor se detuvo: {last}"), true);
+                false
+            }
         }
+    }
+
+    /// Detiene el servidor de forma ordenada (SIGTERM) para que cierre también
+    /// cloudflared; si no responde, lo mata.
+    fn stop_server(&mut self) {
+        let Some(mut c) = self.server.take() else {
+            return;
+        };
+        #[cfg(unix)]
+        {
+            let _ = std::process::Command::new("kill")
+                .args(["-TERM", &c.id().to_string()])
+                .status();
+            for _ in 0..50 {
+                if let Ok(Some(_)) = c.try_wait() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+        let _ = c.kill();
+        let _ = c.wait();
     }
 
     fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -751,6 +831,9 @@ impl BreviKeyApp {
             ));
 
         if let Some(cloud) = self.cloud.clone() {
+            if self.server.is_some() {
+                self.check_server();
+            }
             let running = self.server.is_some();
             col = col
                 .child(div().child(format!("✅ Configurado en {}", cloud.public_url())))
@@ -1232,6 +1315,8 @@ impl BreviKeyApp {
             .child(Input::new(&self.b_secret).mask_toggle())
             .child(Self::field("Prefijo dentro del bucket", cx))
             .child(Input::new(&self.b_prefix))
+            .child(Self::field("Para restaurar un respaldo hecho con otra contraseña", cx))
+            .child(Input::new(&self.b_restore_pw).mask_toggle())
             .child(
                 div()
                     .flex()
@@ -1320,7 +1405,11 @@ impl Drop for BreviKeyApp {
 }
 
 impl Render for BreviKeyApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.reload_backup_form {
+            self.reload_backup_form = false;
+            self.load_backup_form(window, cx);
+        }
         match self.screen {
             Screen::Locked => self.render_locked(cx).into_any_element(),
             Screen::Unlocked => self.render_unlocked(cx).into_any_element(),

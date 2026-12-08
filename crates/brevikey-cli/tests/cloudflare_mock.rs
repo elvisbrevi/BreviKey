@@ -97,7 +97,7 @@ async fn setup_against_mock_api() {
             zone: zones[0].clone(),
             hostname: "keys.ejemplo.com".into(),
             bucket: "brevikey-backups".into(),
-            local_service: "http://localhost:7878".into(),
+            local_port: 7878,
             access: true,
         };
         let mut steps = Vec::new();

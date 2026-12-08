@@ -117,8 +117,9 @@ enum Cmd {
     Serve {
         #[arg(long, default_value = "127.0.0.1", env = "BREVIKEY_HOST")]
         host: String,
-        #[arg(long, default_value_t = 7878, env = "BREVIKEY_PORT")]
-        port: u16,
+        /// Puerto local (por defecto el configurado con `brevikey setup`, o 7878).
+        #[arg(long, env = "BREVIKEY_PORT")]
+        port: Option<u16>,
         /// Acepta peticiones con cabecera Origin (clientes MCP en navegador).
         #[arg(long)]
         allow_browser_origins: bool,
@@ -533,13 +534,17 @@ fn run() -> Result<()> {
             no_tunnel,
         } => {
             let mut v = open()?;
+            let cloud = v.cloud_setup()?;
+            let port = port
+                .or(cloud.as_ref().map(|c| c.local_port))
+                .unwrap_or(7878);
             let addr: SocketAddr = format!("{host}:{port}")
                 .parse()
                 .context("host/puerto inválidos")?;
             if !addr.ip().is_loopback() {
                 eprintln!("Aviso: escuchando en {addr} sin TLS. Úsalo dentro de una red de confianza o detrás de Cloudflare Tunnel.");
             }
-            let _tunnel = match (no_tunnel, v.cloud_setup()?) {
+            let _tunnel = match (no_tunnel, cloud) {
                 (false, Some(cloud)) => Some(setup::start_tunnel(&cloud)?),
                 _ => None,
             };
@@ -556,8 +561,14 @@ fn run() -> Result<()> {
         }
         Cmd::Backup(b) => backup(b, &path, j, open)?,
         Cmd::Passwd => {
-            let mut v = open()?;
+            if !path.exists() {
+                bail!(
+                    "no hay bóveda en {}; ejecuta `brevikey init`",
+                    path.display()
+                );
+            }
             let old = password("Contraseña actual: ")?;
+            let mut v = Vault::unlock(&path, &old)?;
             let new = new_password_interactive()?;
             v.change_password(&old, &new)?;
             println!("Contraseña cambiada");
@@ -567,13 +578,19 @@ fn run() -> Result<()> {
 }
 
 fn new_password_interactive() -> Result<Zeroizing<String>> {
-    if let Ok(p) = std::env::var("BREVIKEY_NEW_PASSWORD") {
-        return Ok(Zeroizing::new(p));
-    }
-    let a = Zeroizing::new(rpassword::prompt_password("Nueva contraseña maestra: ")?);
-    let b = Zeroizing::new(rpassword::prompt_password("Repite la contraseña: ")?);
-    if *a != *b {
-        bail!("las contraseñas no coinciden");
+    let a = match std::env::var("BREVIKEY_NEW_PASSWORD") {
+        Ok(p) => Zeroizing::new(p),
+        Err(_) => {
+            let a = Zeroizing::new(rpassword::prompt_password("Nueva contraseña maestra: ")?);
+            let b = Zeroizing::new(rpassword::prompt_password("Repite la contraseña: ")?);
+            if *a != *b {
+                bail!("las contraseñas no coinciden");
+            }
+            a
+        }
+    };
+    if a.chars().count() < 8 {
+        bail!("usa al menos 8 caracteres");
     }
     Ok(a)
 }
@@ -686,7 +703,8 @@ fn backup(
                 let bytes = BackupClient::new(&cfg)?.download(key.as_deref())?;
                 let pw = password("Contraseña del respaldo: ")?;
                 if path.exists() {
-                    let mut v = Vault::unlock(path, &pw)?;
+                    eprintln!("Ahora la contraseña de la bóveda local que se va a reemplazar.");
+                    let mut v = open()?;
                     if !yes && !confirm("¿Reemplazar la bóveda actual?")? {
                         return Ok(());
                     }

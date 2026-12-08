@@ -125,11 +125,35 @@ pub async fn serve_http(state: AppState, addr: SocketAddr) -> anyhow::Result<()>
     );
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
+            shutdown_signal().await;
             eprintln!("\ncerrando servidor…");
         })
         .await?;
     Ok(())
+}
+
+/// Espera Ctrl+C o SIGTERM (lo que envía la GUI o systemd al detener el servidor),
+/// así el túnel de cloudflared se cierra con él.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 /// MCP por stdio: un mensaje JSON por línea. Tiene permisos completos porque
