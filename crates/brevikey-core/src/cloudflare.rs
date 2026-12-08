@@ -131,6 +131,20 @@ pub struct CfApi {
     agent: ureq::Agent,
 }
 
+/// Convierte un 403 en un mensaje que dice qué permiso falta. La comprobación
+/// previa solo puede leer, así que un permiso de escritura ausente aparece aquí.
+fn need(perm: &'static str) -> impl FnOnce(Error) -> Error {
+    move |e| {
+        match e {
+        Error::CloudApi { status: 403, .. } => Error::Cloud(format!(
+            "al token le falta el permiso «{perm}» (Cloudflare respondió 403). Edítalo en \
+             dash.cloudflare.com/profile/api-tokens y vuelve a correr el asistente: lo ya creado se reutiliza."
+        )),
+        e => e,
+    }
+    }
+}
+
 fn api_err(e: impl std::fmt::Display) -> Error {
     Error::Cloud(e.to_string())
 }
@@ -194,7 +208,11 @@ impl CfApi {
                 .map(|a| {
                     a.iter()
                         .map(|e| {
-                            format!("{} ({})", e["message"].as_str().unwrap_or("?"), e["code"])
+                            let msg = e["message"]
+                                .as_str()
+                                .or_else(|| e["error"].as_str())
+                                .unwrap_or("?");
+                            format!("{msg} ({})", e["code"])
                         })
                         .collect::<Vec<_>>()
                         .join("; ")
@@ -521,20 +539,24 @@ impl CfApi {
 
         let tunnel_name = format!("brevikey-{}", opts.hostname.replace('.', "-"));
         progress(&format!("Creando túnel «{tunnel_name}»…"));
-        let (tunnel_id, tunnel_token) = self.ensure_tunnel(a, &tunnel_name)?;
+        const TUNNEL: &str = "Account · Cloudflare Tunnel · Edit";
+        let (tunnel_id, tunnel_token) =
+            self.ensure_tunnel(a, &tunnel_name).map_err(need(TUNNEL))?;
         self.configure_tunnel(
             a,
             &tunnel_id,
             &opts.hostname,
             &format!("http://localhost:{}", opts.local_port),
-        )?;
+        )
+        .map_err(need(TUNNEL))?;
 
         progress(&format!("Apuntando {} al túnel…", opts.hostname));
         self.upsert_cname(
             &opts.zone.id,
             &opts.hostname,
             &format!("{tunnel_id}.cfargotunnel.com"),
-        )?;
+        )
+        .map_err(need("Zone · DNS · Edit"))?;
 
         let mut cloud = CloudSetup {
             account_id: a.clone(),
@@ -550,9 +572,12 @@ impl CfApi {
         };
         if opts.access {
             progress("Protegiendo con Cloudflare Access (Service Token)…");
-            let (st_id, cid, secret) =
-                self.create_service_token(a, &format!("BreviKey {}", opts.hostname))?;
-            let app_id = self.ensure_access_app(a, &opts.hostname, &st_id)?;
+            let (st_id, cid, secret) = self
+                .create_service_token(a, &format!("BreviKey {}", opts.hostname))
+                .map_err(need("Account · Access: Service Tokens · Edit"))?;
+            let app_id = self
+                .ensure_access_app(a, &opts.hostname, &st_id)
+                .map_err(need("Account · Access: Apps and Policies · Edit"))?;
             cloud.access_app_id = Some(app_id);
             cloud.service_token_id = Some(st_id);
             cloud.cf_access_client_id = Some(cid);
