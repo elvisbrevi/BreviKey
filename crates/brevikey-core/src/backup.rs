@@ -1,0 +1,138 @@
+//! Respaldos en almacenamiento en la nube.
+//!
+//! Se sube el archivo de la bóveda **ya cifrado**; el proveedor nunca ve los
+//! datos en claro. Hoy se soporta Cloudflare R2 (API compatible con S3).
+//! AWS S3 está marcado como "próximamente".
+
+use std::time::Duration;
+
+use rusty_s3::{actions::ListObjectsV2, Bucket, Credentials, S3Action, UrlStyle};
+use serde::{Deserialize, Serialize};
+
+use crate::error::{Error, Result};
+use crate::model::BackupConfig;
+
+const SIGN_TTL: Duration = Duration::from_secs(300);
+const MAX_BYTES: u64 = 256 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct BackupObject {
+    pub key: String,
+    pub size: Option<u64>,
+    pub last_modified: Option<String>,
+}
+
+/// Proveedores que muestra la interfaz.
+pub const PROVIDERS: &[(&str, &str, bool)] = &[
+    ("cloudflare_r2", "Cloudflare R2", true),
+    ("aws_s3", "AWS S3 (próximamente)", false),
+];
+
+pub struct BackupClient {
+    bucket: Bucket,
+    creds: Credentials,
+    prefix: String,
+}
+
+fn err(e: impl std::fmt::Display) -> Error {
+    Error::Backup(e.to_string())
+}
+
+impl BackupClient {
+    pub fn new(cfg: &BackupConfig) -> Result<Self> {
+        match cfg {
+            BackupConfig::CloudflareR2 {
+                account_id,
+                bucket,
+                access_key_id,
+                secret_access_key,
+                prefix,
+            } => {
+                let endpoint = std::env::var("BREVIKEY_R2_ENDPOINT")
+                    .unwrap_or_else(|_| format!("https://{account_id}.r2.cloudflarestorage.com"));
+                let endpoint = endpoint.parse().map_err(err)?;
+                let bucket =
+                    Bucket::new(endpoint, UrlStyle::Path, bucket.clone(), "auto").map_err(err)?;
+                let mut prefix = prefix.clone();
+                if !prefix.is_empty() && !prefix.ends_with('/') {
+                    prefix.push('/');
+                }
+                Ok(Self {
+                    bucket,
+                    creds: Credentials::new(access_key_id, secret_access_key),
+                    prefix,
+                })
+            }
+            BackupConfig::AwsS3 => Err(Error::Backup(
+                "AWS S3 estará disponible próximamente".into(),
+            )),
+        }
+    }
+
+    fn agent() -> ureq::Agent {
+        ureq::Agent::config_builder()
+            .timeout_global(Some(Duration::from_secs(120)))
+            .build()
+            .into()
+    }
+
+    /// Sube una copia con marca de tiempo y actualiza `latest.bkv`.
+    pub fn upload(&self, bytes: &[u8]) -> Result<String> {
+        let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
+        let key = format!("{}vault-{ts}.bkv", self.prefix);
+        let latest = format!("{}latest.bkv", self.prefix);
+        let agent = Self::agent();
+        for k in [&key, &latest] {
+            let url = self.bucket.put_object(Some(&self.creds), k).sign(SIGN_TTL);
+            agent.put(url.as_str()).send(bytes).map_err(err)?;
+        }
+        Ok(key)
+    }
+
+    pub fn list(&self) -> Result<Vec<BackupObject>> {
+        let mut action: ListObjectsV2<'_> = self.bucket.list_objects_v2(Some(&self.creds));
+        action.with_prefix(self.prefix.as_str());
+        let url = action.sign(SIGN_TTL);
+        let body = Self::agent()
+            .get(url.as_str())
+            .call()
+            .map_err(err)?
+            .body_mut()
+            .read_to_string()
+            .map_err(err)?;
+        let parsed = ListObjectsV2::parse_response(&body).map_err(err)?;
+        let mut out: Vec<BackupObject> = parsed
+            .contents
+            .into_iter()
+            .map(|c| BackupObject {
+                key: c.key,
+                size: c.size,
+                last_modified: c.last_modified,
+            })
+            .collect();
+        out.sort_by(|a, b| b.key.cmp(&a.key));
+        Ok(out)
+    }
+
+    /// Descarga un respaldo. Con `None` descarga el más reciente.
+    pub fn download(&self, key: Option<&str>) -> Result<Vec<u8>> {
+        let key = match key {
+            Some(k) if k.contains('/') || self.prefix.is_empty() => k.to_string(),
+            Some(k) => format!("{}{k}", self.prefix),
+            None => format!("{}latest.bkv", self.prefix),
+        };
+        let url = self
+            .bucket
+            .get_object(Some(&self.creds), &key)
+            .sign(SIGN_TTL);
+        Self::agent()
+            .get(url.as_str())
+            .call()
+            .map_err(err)?
+            .body_mut()
+            .with_config()
+            .limit(MAX_BYTES)
+            .read_to_vec()
+            .map_err(err)
+    }
+}

@@ -1,0 +1,27 @@
+[package]
+name = "brevikey-core"
+description = "Núcleo de BreviKey: bóveda cifrada, tokens y respaldos"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+base64 = "0.22"
+sha2 = "0.10"
+subtle = "2"
+zeroize = { version = "1", features = ["derive"] }
+uuid = { version = "1", features = ["v4"] }
+chrono = { version = "0.4", default-features = false, features = ["serde", "clock", "std"] }
+directories = "6"
+rusty-s3 = "0.12"
+ureq = "3"
+url = "2"
+
+[dev-dependencies]
+tempfile = "3"
