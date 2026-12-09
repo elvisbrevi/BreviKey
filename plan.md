@@ -18,7 +18,7 @@ Ya creado en tu cuenta de Cloudflare: el bucket R2 `brevikey-backups`, el túnel
 `keys.elvisbrevi.cl`.
 
 - [ ] 🙋 **Instalar BreviKey en tu servidor** desde `main`:
-      `cargo install brevikey` (o `cargo install --path crates/brevikey-cli`).
+      `cargo install --locked brevikey` (o `cargo install --path crates/brevikey-cli`).
 - [ ] 🙋 **Terminar el asistente en tu servidor**: `brevikey setup --hostname keys.elvisbrevi.cl`.
       Crea el Service Token y la aplicación/política de Cloudflare Access que faltan, y guarda
       el secreto de Access en la bóveda real (no en una de prueba). El asistente reutiliza el
