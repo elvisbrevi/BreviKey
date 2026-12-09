@@ -5,10 +5,12 @@ use std::time::Duration;
 
 use brevikey_core::cloudflare::{self, CfApi, CloudSetup, SetupOptions, Zone};
 use brevikey_core::{
-    backup::BackupClient, paths, BackupConfig, EntrySummary, EntryUpdate, NewEntry, Vault,
+    backup::BackupClient, paths, vault::MAX_VALUE_CHARS, BackupConfig, EntrySummary, EntryUpdate,
+    NewEntry, Vault,
 };
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::*;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
@@ -19,6 +21,73 @@ const CLIPBOARD_CLEAR_SECS: u64 = 30;
 enum Screen {
     Locked,
     Unlocked,
+}
+
+/// Tema de la interfaz. Por defecto sigue al sistema; la elección se guarda junto a la bóveda.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ThemePref {
+    System,
+    Light,
+    Dark,
+}
+
+impl ThemePref {
+    fn file() -> PathBuf {
+        paths::home_dir().join("tema-gui")
+    }
+
+    fn load() -> Self {
+        match std::fs::read_to_string(Self::file())
+            .as_deref()
+            .map(str::trim)
+        {
+            Ok("claro") => Self::Light,
+            Ok("oscuro") => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    fn save(self) {
+        let key = match self {
+            Self::System => "sistema",
+            Self::Light => "claro",
+            Self::Dark => "oscuro",
+        };
+        let _ = std::fs::create_dir_all(paths::home_dir());
+        let _ = std::fs::write(Self::file(), key);
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::System => Self::Light,
+            Self::Light => Self::Dark,
+            Self::Dark => Self::System,
+        }
+    }
+
+    fn apply(self, window: &mut Window, cx: &mut App) {
+        match self {
+            Self::System => Theme::sync_system_appearance(Some(window), cx),
+            Self::Light => Theme::change(ThemeMode::Light, Some(window), cx),
+            Self::Dark => Theme::change(ThemeMode::Dark, Some(window), cx),
+        }
+    }
+
+    fn icon(self) -> IconName {
+        match self {
+            Self::System => IconName::Monitor,
+            Self::Light => IconName::Sun,
+            Self::Dark => IconName::Moon,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::System => "Tema: del sistema",
+            Self::Light => "Tema: claro",
+            Self::Dark => "Tema: oscuro",
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -51,7 +120,8 @@ struct BreviKeyApp {
     search: Entity<InputState>,
     f_name: Entity<InputState>,
     f_desc: Entity<InputState>,
-    f_value: Entity<TextareaState>,
+    f_value: Entity<InputState>,
+    theme_pref: ThemePref,
 
     // Cambio de contraseña maestra.
     pw_old: Entity<InputState>,
@@ -100,12 +170,15 @@ impl BreviKeyApp {
         let path = paths::vault_path();
         let password = input(window, cx, "Contraseña maestra", true);
         let password_confirm = input(window, cx, "Repite la contraseña", true);
-        let f_value = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder("Texto a cifrar")
-                .auto_grow(4, 12)
-        });
-        let mut subs = Vec::new();
+        // El valor puede ser cualquier dato (clave, usuario, ID…), pero se oculta como una contraseña.
+        let f_value = input(window, cx, "Valor privado", true);
+        let theme_pref = ThemePref::load();
+        theme_pref.apply(window, cx);
+        let mut subs = vec![cx.observe_window_appearance(window, |this, window, cx| {
+            if this.theme_pref == ThemePref::System {
+                ThemePref::System.apply(window, cx);
+            }
+        })];
         for pw in [&password, &password_confirm] {
             subs.push(
                 cx.subscribe_in(pw, window, |this, _, ev: &InputEvent, window, cx| {
@@ -131,6 +204,7 @@ impl BreviKeyApp {
             f_name: input(window, cx, "NOMBRE_UNICO", false),
             f_desc: input(window, cx, "Descripción: qué es y para qué sirve", false),
             f_value,
+            theme_pref,
             pw_old: input(window, cx, "Contraseña actual", true),
             pw_new: input(window, cx, "Nueva contraseña", true),
             pw_confirm: input(window, cx, "Repite la nueva contraseña", true),
@@ -1071,16 +1145,26 @@ impl BreviKeyApp {
 
     fn render_locked(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let creating = !self.path.exists();
+        let theme_button = self.theme_button(cx);
         let theme = cx.theme();
-        div().size_full().flex().items_center().justify_center().bg(theme.background).child(
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(theme.secondary)
+            .child(div().absolute().top_3().right_3().child(theme_button))
+            .child(
             div()
                 .w(px(380.))
                 .v_flex()
                 .gap_3()
                 .p_6()
+                .bg(theme.background)
                 .border_1()
                 .border_color(theme.border)
-                .rounded_lg()
+                .rounded_xl()
+                .shadow_lg()
                 .child(div().text_2xl().font_weight(FontWeight::BOLD).child("BreviKey"))
                 .child(
                     div()
@@ -1124,7 +1208,7 @@ impl BreviKeyApp {
             .map(|e| {
                 let id = e.id.clone();
                 let active = self.selected.as_deref() == Some(&e.id)
-                    && !matches!(self.pane, Pane::Backup | Pane::Password);
+                    && matches!(self.pane, Pane::View | Pane::Edit);
                 div()
                     .id(SharedString::from(format!("entry-{}", e.id)))
                     .v_flex()
@@ -1132,8 +1216,11 @@ impl BreviKeyApp {
                     .py_2()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(active, |d| d.bg(theme.accent))
-                    .hover(|d| d.bg(theme.accent))
+                    .when(active, |d| {
+                        d.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
+                    })
+                    .hover(|d| d.bg(theme.sidebar_accent))
                     .child(
                         div()
                             .text_sm()
@@ -1162,8 +1249,10 @@ impl BreviKeyApp {
             .v_flex()
             .gap_2()
             .p_3()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
             .border_r_1()
-            .border_color(theme.border)
+            .border_color(theme.sidebar_border)
             .child(
                 div()
                     .flex()
@@ -1176,11 +1265,13 @@ impl BreviKeyApp {
                             .child("BreviKey"),
                     )
                     .child(
-                        Button::new("lock")
-                            .ghost()
-                            .small()
-                            .label("Bloquear")
-                            .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+                        div().flex().gap_1().child(self.theme_button(cx)).child(
+                            Button::new("lock")
+                                .ghost()
+                                .small()
+                                .label("Bloquear")
+                                .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
+                        ),
                     ),
             )
             .child(Input::new(&self.search).cleanable(true))
@@ -1205,7 +1296,7 @@ impl BreviKeyApp {
             .child(
                 Button::new("new")
                     .primary()
-                    .label("+ Nuevo")
+                    .label("+ Nueva")
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
             )
             .child(
@@ -1239,6 +1330,20 @@ impl BreviKeyApp {
                         cx.notify();
                     })),
             )
+    }
+
+    fn theme_button(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("theme")
+            .ghost()
+            .small()
+            .icon(self.theme_pref.icon())
+            .tooltip(self.theme_pref.label())
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.theme_pref = this.theme_pref.next();
+                this.theme_pref.save();
+                this.theme_pref.apply(window, cx);
+                cx.notify();
+            }))
     }
 
     fn field(label: &'static str, cx: &App) -> Div {
@@ -1348,9 +1453,9 @@ impl BreviKeyApp {
 
     fn render_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let title = if self.pane == Pane::New {
-            "Nuevo texto cifrado"
+            "Nueva variable"
         } else {
-            "Editar"
+            "Editar variable"
         };
         div()
             .v_flex()
@@ -1360,8 +1465,25 @@ impl BreviKeyApp {
             .child(Input::new(&self.f_name))
             .child(Self::field("Descripción", cx))
             .child(Input::new(&self.f_desc))
-            .child(Self::field("Texto a cifrar", cx))
-            .child(Textarea::new(&self.f_value))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(Self::field("Valor (se guarda cifrado y oculto)", cx))
+                    .child({
+                        let n = self.f_value.read(cx).value().chars().count();
+                        let theme = cx.theme();
+                        div()
+                            .text_xs()
+                            .text_color(if n > MAX_VALUE_CHARS {
+                                theme.danger
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .child(format!("{n}/{MAX_VALUE_CHARS}"))
+                    }),
+            )
+            .child(Input::new(&self.f_value).mask_toggle())
             .child(
                 div()
                     .flex()
@@ -1509,7 +1631,7 @@ impl BreviKeyApp {
                 .justify_center()
                 .text_color(theme.muted_foreground)
                 .child(if self.entries.is_empty() {
-                    "Tu bóveda está vacía. Pulsa «+ Nuevo» para guardar tu primer texto."
+                    "Tu bóveda está vacía. Pulsa «+ Nueva» para guardar tu primera variable."
                 } else {
                     "Selecciona un elemento de la lista."
                 })

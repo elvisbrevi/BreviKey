@@ -60,7 +60,7 @@ fn tools(scope: Scope) -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "name": {"type": "string", "description": "Identificador único, p. ej. OPENAI_API_KEY"},
                 "description": {"type": "string", "description": "Qué es este texto y para qué sirve"},
-                "value": {"type": "string", "description": "Texto a cifrar"}
+                "value": {"type": "string", "maxLength": 200, "description": "Texto a cifrar (hasta 200 caracteres)"}
             }, "required": ["name", "value"]}
         }));
         t.push(json!({
@@ -71,7 +71,7 @@ fn tools(scope: Scope) -> Vec<Value> {
                 "name": {"type": "string", "description": "Nombre o id actual"},
                 "new_name": {"type": "string"},
                 "description": {"type": "string"},
-                "value": {"type": "string"}
+                "value": {"type": "string", "maxLength": 200}
             }, "required": ["name"]},
             "annotations": {"idempotentHint": true}
         }));
