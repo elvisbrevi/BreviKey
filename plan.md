@@ -1,93 +1,92 @@
-# Plan de pendientes de BreviKey
+# BreviKey to-do plan
 
-Estado al 8 de diciembre de 2026. En `main` ya están el núcleo cifrado, el CLI con servidor
-MCP (HTTP y stdio), la GUI en gpui, la skill, los respaldos en R2 y el asistente
-`brevikey setup` (PR #1), y las correcciones del asistente para reejecutar Access y explicar
-los errores de permisos (PR #2, ya fusionado). La CI (fmt, clippy, tests y compilación de la
-GUI) pasa en `main`.
+Status as of December 8, 2026. `main` already has the encrypted core, the CLI with the MCP
+server (HTTP and stdio), the gpui GUI, the skill, R2 backups and the `brevikey setup` wizard
+(PR #1), plus the wizard fixes for re-running Access and explaining permission errors (PR #2,
+already merged). CI (fmt, clippy, tests and the GUI build) passes on `main`.
 
-**Quién lo hace:**
-- 🙋 **Elvis**: necesita tus manos, tu cuenta o tus máquinas.
-- 🤖 **Claude**: lo puedo hacer yo desde la nube.
-- 🤝 **Ambos**: tú das un dato o un permiso y yo hago el resto.
+**Who does it:**
+- 🙋 **Elvis**: needs your hands, your account or your machines.
+- 🤖 **Claude**: I can do it myself from the cloud.
+- 🤝 **Both**: you provide a detail or a permission and I do the rest.
 
-## 1. Configuración pendiente
+## 1. Pending configuration
 
-Ya creado en tu cuenta de Cloudflare: el bucket R2 `brevikey-backups`, el túnel
-`brevikey-keys-elvisbrevi-cl` (apunta a `localhost:7878`) y el CNAME con proxy de
+Already created in your Cloudflare account: the R2 bucket `brevikey-backups`, the tunnel
+`brevikey-keys-elvisbrevi-cl` (pointing to `localhost:7878`) and the proxied CNAME for
 `keys.elvisbrevi.cl`.
 
-- [ ] 🙋 **Instalar BreviKey en tu servidor** desde `main`:
-      `cargo install --locked brevikey` (o `cargo install --path crates/brevikey-cli`).
-- [ ] 🙋 **Terminar el asistente en tu servidor**: `brevikey setup --hostname keys.elvisbrevi.cl`.
-      Crea el Service Token y la aplicación/política de Cloudflare Access que faltan, y guarda
-      el secreto de Access en la bóveda real (no en una de prueba). El asistente reutiliza el
-      bucket, el túnel y el DNS que ya existen.
-      - El token de Cloudflare que usa este entorno en la nube (id `005cf5b3…`) no tiene
-        *Access: Service Tokens Edit* ni *Access: Apps and Policies Edit*; por eso no se pudo
-        terminar desde aquí. El token que pegues en el asistente sí debe tenerlos (la plantilla
-        que abre el asistente ya los incluye).
-- [ ] 🙋 **Dejar `brevikey serve` corriendo como servicio** (systemd en Linux) para que arranque
-      solo y levante el túnel. Hace falta decidir cómo se entrega la contraseña maestra
-      (`BREVIKEY_PASSWORD` en un archivo con permisos 0600 o credencial de systemd).
-- [x] 🤖 **Documentar y/o generar la unidad systemd** (`brevikey service install` o un ejemplo en
-      el README). Hoy el servidor maneja SIGTERM, pero no hay unidad ni instrucciones.
-- [ ] 🙋 (Opcional) Si quieres que los futuros hilos en la nube puedan tocar Access, editar los
-      permisos del token `005cf5b3…` en el panel de Cloudflare o reemplazar el secreto de red
-      del entorno (el cambio de secreto solo aplica en una sesión nueva).
+- [ ] 🙋 **Install BreviKey on your server** from `main`:
+      `cargo install --locked brevikey` (or `cargo install --path crates/brevikey-cli`).
+- [ ] 🙋 **Finish the wizard on your server**: `brevikey setup --hostname keys.elvisbrevi.cl`.
+      It creates the missing Service Token and Cloudflare Access application/policy, and stores
+      the Access secret in the real vault (not a test one). The wizard reuses the bucket,
+      tunnel and DNS that already exist.
+      - The Cloudflare token this cloud environment uses (id `005cf5b3…`) lacks
+        *Access: Service Tokens Edit* and *Access: Apps and Policies Edit*, which is why it
+        couldn't be finished from here. The token you paste into the wizard must have them (the
+        template the wizard opens already includes them).
+- [ ] 🙋 **Keep `brevikey serve` running as a service** (systemd on Linux) so it starts on its
+      own and brings up the tunnel. You need to decide how the master password is provided
+      (`BREVIKEY_PASSWORD` in a file with 0600 permissions, or a systemd credential).
+- [x] 🤖 **Document and/or generate the systemd unit** (`brevikey service install` or an example in
+      the README). The server handles SIGTERM today, but there's no unit or instructions.
+- [ ] 🙋 (Optional) If you want future cloud threads to be able to touch Access, edit the
+      permissions of token `005cf5b3…` in the Cloudflare dashboard or replace the environment's
+      network secret (a secret change only applies in a new session).
 
-## 2. Pruebas pendientes
+## 2. Pending tests
 
-- [ ] 🤝 **Probar las credenciales S3 de R2 derivadas del token** (id del token + SHA-256 del
-      token). No se pudieron probar aquí porque el proxy inyecta el token y la variable local es
-      un marcador. Prueba: `brevikey backup now` y `brevikey backup list` en tu servidor.
-- [ ] 🤝 **Probar la restauración**: `brevikey backup restore` en una máquina sin bóveda, con
-      las credenciales de R2, y comprobar que abre con la contraseña maestra.
-- [ ] 🙋 **Prueba de punta a punta real**: `brevikey serve` + cloudflared en el servidor, luego
-      `brevikey connect laptop` y conectar un agente desde **otra máquina** (por ejemplo Claude
-      Code con la URL `https://keys.elvisbrevi.cl/mcp` y las cabeceras de Access). Verificar:
-      listar, leer, crear, editar y borrar; que un token `read` no pueda escribir; que un token
-      revocado falle; y que sin cabeceras de Access Cloudflare rechace la petición.
-- [ ] 🙋 **GUI en escritorios reales**: Linux (X11 y Wayland), macOS y Windows. Revisar
-      agregar, editar, borrar, ver, copiar al portapapeles, el panel "Acceso remoto
-      (Cloudflare)", el botón de iniciar servidor y el respaldo en la nube. Hasta ahora solo se
-      compiló en CI y se vio con capturas en un entorno sin pantalla real.
-- [x] 🤖 **Prueba de integración del servidor MCP por HTTP** (tokens, scopes, rechazo de
-      `Origin`, retardo ante token inválido). Hoy solo hay un test en `mcp.rs` y el mock de la
-      API de Cloudflare.
-- [x] 🤖 **Tests de respaldo contra un S3 falso** (por ejemplo MinIO o un mock HTTP) para
-      `backup now/list/restore` sin depender de R2.
-- [ ] 🙋 **Probar la skill** copiando `skill/brevikey` a `~/.claude/skills/` en una máquina
-      cliente y pidiéndole a un agente que lea y guarde un secreto.
+- [ ] 🤝 **Test the R2 S3 credentials derived from the token** (token id + SHA-256 of the
+      token). They couldn't be tested here because the proxy injects the token and the local
+      variable is a placeholder. Test: `brevikey backup now` and `brevikey backup list` on your server.
+- [ ] 🤝 **Test restore**: `brevikey backup restore` on a machine with no vault, using
+      the R2 credentials, and check that it opens with the master password.
+- [ ] 🙋 **Real end-to-end test**: `brevikey serve` + cloudflared on the server, then
+      `brevikey connect laptop` and connect an agent from **another machine** (for example Claude
+      Code with the URL `https://keys.elvisbrevi.cl/mcp` and the Access headers). Check:
+      list, read, create, edit and delete; that a `read` token can't write; that a revoked
+      token fails; and that Cloudflare rejects the request without the Access headers.
+- [ ] 🙋 **GUI on real desktops**: Linux (X11 and Wayland), macOS and Windows. Check
+      add, edit, delete, view, copy to clipboard, the "Remote access (Cloudflare)" panel, the
+      start-server button and the cloud backup. So far it has only been built in CI and seen in
+      screenshots in an environment without a real display.
+- [x] 🤖 **Integration test for the HTTP MCP server** (tokens, scopes, `Origin` rejection,
+      delay on an invalid token). Today there's only one test in `mcp.rs` and the Cloudflare
+      API mock.
+- [x] 🤖 **Backup tests against a fake S3** (for example MinIO or an HTTP mock) for
+      `backup now/list/restore` without depending on R2.
+- [ ] 🙋 **Test the skill** by copying `skill/brevikey` to `~/.claude/skills/` on a client
+      machine and asking an agent to read and store a secret.
 
-## 3. Desarrollo pendiente
+## 3. Pending development
 
-- [ ] 🤝 **Login con OAuth de Cloudflare** (PKCE) en lugar de pegar un token. Requiere que
-      registres un cliente OAuth en Cloudflare y me pases el client id; el resto lo programo yo.
-- [x] 🤖 **AWS S3 como destino de respaldo**. Hoy `brevikey backup config s3` y la GUI lo
-      muestran como "próximamente" (`model.rs`). Es en gran parte reutilizar el cliente S3 de R2
-      con otra URL y región.
-- [x] 🤖 **Verificar el checksum de `cloudflared` descargado**. `cloudflared::ensure()` lo baja
-      de GitHub Releases sin comprobar SHA-256 ni firma.
-- [x] 🤖 **Respaldos automáticos** (por ejemplo tras cada cambio o con un intervalo en
-      `serve`). Hoy el respaldo es manual.
-- [x] 🤖 **Binarios publicados**: workflow de release que compile `brevikey` y `brevikey-gui`
-      para Linux, macOS y Windows, para no depender de `cargo install`.
-- [x] 🤖 **Cambiar la contraseña maestra desde la GUI**. El núcleo ya tiene
-      `Vault::change_password` y el CLI lo usa, pero la GUI no lo expone.
+- [ ] 🤝 **Cloudflare OAuth login** (PKCE) instead of pasting a token. Requires you to
+      register an OAuth client in Cloudflare and send me the client id; I'll code the rest.
+- [x] 🤖 **AWS S3 as a backup destination**. Today `brevikey backup config s3` and the GUI show
+      it as "coming soon" (`model.rs`). It's mostly reusing the R2 S3 client with a different
+      URL and region.
+- [x] 🤖 **Verify the checksum of the downloaded `cloudflared`**. `cloudflared::ensure()` fetches
+      it from GitHub Releases without checking SHA-256 or a signature.
+- [x] 🤖 **Automatic backups** (for example after every change or on an interval in
+      `serve`). Backups are manual today.
+- [x] 🤖 **Published binaries**: a release workflow that builds `brevikey` and `brevikey-gui`
+      for Linux, macOS and Windows, so you don't depend on `cargo install`.
+- [x] 🤖 **Change the master password from the GUI**. The core already has
+      `Vault::change_password` and the CLI uses it, but the GUI doesn't expose it.
 
-## 4. Revisión de código
+## 4. Code review
 
-Búsqueda de `TODO`, `FIXME`, `todo!` y `unimplemented!` en el repo: **no hay ninguno**. Los
-marcadores de AWS S3 "próximamente" ya se quitaron al implementarlo.
+Search for `TODO`, `FIXME`, `todo!` and `unimplemented!` in the repo: **there are none**. The
+AWS S3 "coming soon" markers were removed when it was implemented.
 
-## Orden sugerido
+## Suggested order
 
-1. Instalar en tu servidor y correr `brevikey setup --hostname keys.elvisbrevi.cl`.
-2. Probar respaldo y restauración en R2.
-3. Prueba de punta a punta desde otra máquina.
-4. Servicio systemd para dejarlo permanente.
-5. GUI en escritorios reales.
-6. Publicar en crates.io: 0.1.0 se publicó a mano. Cada versión siguiente se publica al subir
-   su etiqueta (`git tag vX.Y.Z && git push origin vX.Y.Z`): el workflow de release genera los
-   binarios y publica los crates.
+1. Install on your server and run `brevikey setup --hostname keys.elvisbrevi.cl`.
+2. Test backup and restore on R2.
+3. End-to-end test from another machine.
+4. systemd service to make it permanent.
+5. GUI on real desktops.
+6. Publish to crates.io: 0.1.0 was published by hand. Each later version is published by pushing
+   its tag (`git tag vX.Y.Z && git push origin vX.Y.Z`): the release workflow builds the
+   binaries and publishes the crates.

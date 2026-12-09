@@ -20,8 +20,8 @@
   {
    "id": "hook",
    "source": "gui.mp4",
-   "from": 37.3,
-   "to": 40.75,
+   "from": 37.8,
+   "to": 40.8,
    "volume": 0,
    "zoom": [
     {
@@ -119,8 +119,8 @@
   {
    "id": "panel",
    "source": "gui.mp4",
-   "from": 21.7,
-   "to": 24.4,
+   "from": 21.4,
+   "to": 24.1,
    "speed": 1.5,
    "volume": 0,
    "transition": {
@@ -131,8 +131,8 @@
   {
    "id": "panel2",
    "source": "gui.mp4",
-   "from": 37.4,
-   "to": 40.6,
+   "from": 37.9,
+   "to": 40.8,
    "volume": 0,
    "transition": {
     "type": "fade",
@@ -174,7 +174,7 @@
  ],
  "text": [
   {
-   "text": "Tus secretos, para tus agentes",
+   "text": "Your secrets, for your agents",
    "preset": "title",
    "animate": "focus",
    "from": 0,
@@ -191,7 +191,7 @@
    "position": "bottom"
   },
   {
-   "text": "PRESENTAMOS",
+   "text": "INTRODUCING",
    "preset": "kicker",
    "animate": "typewriter",
    "from": "name.start+0.1",
@@ -222,7 +222,7 @@
    }
   },
   {
-   "text": "Instala y enciende",
+   "text": "Install and turn on",
    "preset": "lower-third",
    "animate": "slide-left",
    "accent": "#7c6cff",
@@ -230,7 +230,7 @@
    "to": "server.end-0.2"
   },
   {
-   "text": "Cifradas y ocultas",
+   "text": "Encrypted and hidden",
    "preset": "title",
    "animate": "pop",
    "position": "bar-top",
@@ -248,7 +248,7 @@
    "size": 56
   },
   {
-   "text": "Cualquier dato privado",
+   "text": "Any private value",
    "preset": "lower-third",
    "animate": "slide-left",
    "accent": "#7c6cff",
@@ -256,7 +256,7 @@
    "to": "new.end-0.1"
   },
   {
-   "text": "Claro u oscuro",
+   "text": "Light or dark",
    "preset": "title",
    "animate": "focus",
    "position": "bar-top",
@@ -273,7 +273,7 @@
    "size": 56
   },
   {
-   "text": "Una URL. Un comando.",
+   "text": "One URL. One command.",
    "preset": "lower-third",
    "animate": "slide-left",
    "accent": "#7c6cff",
@@ -281,7 +281,7 @@
    "to": "panel2.end-0.1"
   },
   {
-   "text": "El agente remoto no instala nada",
+   "text": "Remote agents install nothing",
    "preset": "title",
    "animate": "pop",
    "position": "bar-top",

@@ -18,7 +18,7 @@ const AAD_DEK: &[u8] = b"brevikey:v1:dek";
 const AAD_DATA: &[u8] = b"brevikey:v1:data";
 pub const TOKEN_PREFIX: &str = "bk_";
 
-/// Representación en disco: todo lo sensible va dentro de `data`, cifrado.
+/// On-disk representation: everything sensitive goes inside `data`, encrypted.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VaultFile {
     pub format: String,
@@ -31,7 +31,7 @@ pub struct VaultFile {
 impl VaultFile {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
         let f: VaultFile = serde_json::from_slice(bytes)
-            .map_err(|e| Error::Format(format!("archivo ilegible: {e}")))?;
+            .map_err(|e| Error::Format(format!("unreadable file: {e}")))?;
         if f.format != FORMAT || f.version != VERSION {
             return Err(Error::Format(format!("{} v{}", f.format, f.version)));
         }
@@ -51,15 +51,15 @@ impl VaultFile {
     }
 }
 
-/// Comprueba que unos bytes son una bóveda válida que abre con `password`.
+/// Checks that some bytes are a valid vault that opens with `password`.
 pub fn verify_bytes(bytes: &[u8], password: &str) -> Result<usize> {
     let f = VaultFile::from_bytes(bytes)?;
     let dek = f.unwrap_key(password)?;
     Ok(f.decrypt(&dek)?.entries.len())
 }
 
-/// Bóveda desbloqueada. Cada operación vuelve a leer el archivo bajo un
-/// bloqueo, así varios procesos (CLI, servidor MCP, GUI) pueden compartirla.
+/// An unlocked vault. Every operation re-reads the file under a lock, so
+/// several processes (CLI, MCP server, GUI) can share it.
 pub struct Vault {
     path: PathBuf,
     dek: Key,
@@ -112,8 +112,8 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
-/// Nombre del token de [`Vault::server_token`].
-pub const SERVER_TOKEN_NAME: &str = "servidor";
+/// Name of the [`Vault::server_token`] token.
+pub const SERVER_TOKEN_NAME: &str = "server";
 
 fn new_token(name: &str, scope: Scope) -> Result<(TokenRecord, String)> {
     let name = validate_name(name)?;
@@ -138,15 +138,15 @@ fn hash_token(token: &str) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Largo máximo de un valor guardado. No hay mínimo: un valor puede ser cualquier dato
-/// (una clave, un usuario, un ID…) y puede quedar vacío. Se valida al escribir; los valores
-/// más largos guardados antes del límite (o en respaldos viejos) se conservan tal cual.
+/// Maximum length of a stored value. There is no minimum: a value can be any data
+/// (a key, a username, an ID…) and may be empty. It's checked on write; longer values
+/// stored before the limit existed (or in old backups) are kept as they are.
 pub const MAX_VALUE_CHARS: usize = 200;
 
 fn validate_value(value: &str) -> Result<()> {
     if value.chars().count() > MAX_VALUE_CHARS {
         return Err(Error::Invalid(format!(
-            "el valor supera {MAX_VALUE_CHARS} caracteres"
+            "the value exceeds {MAX_VALUE_CHARS} characters"
         )));
     }
     Ok(())
@@ -155,14 +155,14 @@ fn validate_value(value: &str) -> Result<()> {
 fn validate_name(name: &str) -> Result<String> {
     let n = name.trim();
     if n.is_empty() {
-        return Err(Error::Invalid("el nombre no puede estar vacío".into()));
+        return Err(Error::Invalid("the name can't be empty".into()));
     }
     if n.chars().count() > 128 {
-        return Err(Error::Invalid("el nombre supera 128 caracteres".into()));
+        return Err(Error::Invalid("the name exceeds 128 characters".into()));
     }
     if n.chars().any(|c| c.is_control()) {
         return Err(Error::Invalid(
-            "el nombre contiene caracteres de control".into(),
+            "the name contains control characters".into(),
         ));
     }
     Ok(n.to_string())
@@ -203,7 +203,7 @@ impl Vault {
         path.exists()
     }
 
-    /// Crea una bóveda nueva.
+    /// Creates a new vault.
     pub fn init(path: &Path, password: &str) -> Result<Self> {
         check_new_password(password)?;
         Self::init_with_kdf(path, password, KdfParams::new_default())
@@ -212,7 +212,7 @@ impl Vault {
     #[doc(hidden)]
     pub fn init_with_kdf(path: &Path, password: &str, kdf: KdfParams) -> Result<Self> {
         if password.is_empty() {
-            return Err(Error::Invalid("la contraseña no puede estar vacía".into()));
+            return Err(Error::Invalid("the password can't be empty".into()));
         }
         if path.exists() {
             return Err(Error::VaultExists(path.display().to_string()));
@@ -242,7 +242,7 @@ impl Vault {
         Ok(v)
     }
 
-    /// Abre una bóveda existente con la contraseña maestra.
+    /// Opens an existing vault with the master password.
     pub fn unlock(path: &Path, password: &str) -> Result<Self> {
         if !path.exists() {
             return Err(Error::VaultNotFound(path.display().to_string()));
@@ -267,8 +267,8 @@ impl Vault {
         let file = VaultFile::from_bytes(&fs::read(&self.path)?)?;
         self.data = match file.decrypt(&self.dek) {
             Ok(d) => d,
-            // Otra instancia reemplazó la bóveda (p. ej. al restaurar un respaldo
-            // de otra instalación): la clave de datos ya no es la misma.
+            // Another instance replaced the vault (e.g. by restoring a backup from
+            // another install): the data key is no longer the same.
             Err(Error::BadPassword) if file.wrapped_key.ct != self.file.wrapped_key.ct => {
                 return Err(Error::VaultReplaced)
             }
@@ -290,14 +290,14 @@ impl Vault {
         Ok(())
     }
 
-    /// Lee el estado actual del disco.
+    /// Reads the current state from disk.
     pub fn read<R>(&mut self, f: impl FnOnce(&VaultData) -> R) -> Result<R> {
         let _l = Lock::shared(&self.path)?;
         self.reload()?;
         Ok(f(&self.data))
     }
 
-    /// Modifica la bóveda de forma atómica (bloqueo + recarga + escritura).
+    /// Modifies the vault atomically (lock + reload + write).
     pub fn mutate<R>(&mut self, f: impl FnOnce(&mut VaultData) -> Result<R>) -> Result<R> {
         let _l = Lock::exclusive(&self.path)?;
         self.reload()?;
@@ -314,7 +314,7 @@ impl Vault {
         }
     }
 
-    // ----- Secretos -------------------------------------------------------
+    // ----- Secrets --------------------------------------------------------
 
     pub fn list(&mut self) -> Result<Vec<EntrySummary>> {
         self.read(|d| {
@@ -324,7 +324,7 @@ impl Vault {
         })
     }
 
-    /// Busca por texto en nombre o descripción (sin distinguir mayúsculas).
+    /// Searches the name or description for text (case-insensitive).
     pub fn search(&mut self, query: &str) -> Result<Vec<EntrySummary>> {
         let q = query.to_lowercase();
         Ok(self
@@ -402,8 +402,8 @@ impl Vault {
 
     // ----- Tokens ---------------------------------------------------------
 
-    /// Crea un token. Devuelve la información y el token en claro (solo se
-    /// muestra una vez).
+    /// Creates a token. Returns its info and the plaintext token (shown only
+    /// once).
     pub fn create_token(&mut self, name: &str, scope: Scope) -> Result<(TokenInfo, String)> {
         let (rec, plain) = new_token(name, scope)?;
         let info = TokenInfo::from(&rec);
@@ -417,8 +417,8 @@ impl Vault {
         Ok((info, plain))
     }
 
-    /// Token con el que se conectan los agentes al servidor (lectura y escritura). Es siempre
-    /// el mismo, así el comando de conexión no cambia; si se revoca, se crea otro.
+    /// Token agents use to connect to the server (read-write). It's always the same, so the
+    /// connection command doesn't change; if it's revoked, a new one is created.
     pub fn server_token(&mut self) -> Result<String> {
         let valid = |d: &VaultData| {
             d.server_token
@@ -433,7 +433,7 @@ impl Vault {
             if let Some(p) = valid(d) {
                 return Ok(p);
             }
-            // Si el usuario ya usó el nombre para otro token, se toma el siguiente libre.
+            // If the user already used the name for another token, take the next free one.
             let taken = |n: &str| d.tokens.iter().any(|t| t.name.eq_ignore_ascii_case(n));
             let mut i = 1;
             while taken(&rec.name) {
@@ -461,7 +461,7 @@ impl Vault {
         })
     }
 
-    /// Valida un token en claro y devuelve su información si es válido.
+    /// Validates a plaintext token and returns its info if it's valid.
     pub fn authenticate(&mut self, token: &str) -> Result<Option<TokenInfo>> {
         let h = hash_token(token.trim());
         self.read(|d| {
@@ -475,7 +475,7 @@ impl Vault {
         })
     }
 
-    // ----- Respaldo y administración -------------------------------------
+    // ----- Backup and administration --------------------------------------
 
     pub fn backup_config(&mut self) -> Result<Option<BackupConfig>> {
         self.read(|d| d.backup.clone())
@@ -499,14 +499,14 @@ impl Vault {
         })
     }
 
-    /// Bytes cifrados de la bóveda tal como están en disco.
+    /// The vault's encrypted bytes, exactly as on disk.
     pub fn encrypted_bytes(&self) -> Result<Vec<u8>> {
         let _l = Lock::shared(&self.path)?;
         Ok(fs::read(&self.path)?)
     }
 
-    /// Reemplaza la bóveda por otra (p. ej. un respaldo). La nueva debe abrir
-    /// con `password`; a partir de ahí esta instancia usa su clave.
+    /// Replaces the vault with another one (e.g. a backup). The new one must open
+    /// with `password`; from then on this instance uses its key.
     pub fn replace_with(&mut self, bytes: &[u8], password: &str) -> Result<()> {
         let file = VaultFile::from_bytes(bytes)?;
         let dek = file.unwrap_key(password)?;
@@ -524,7 +524,7 @@ impl Vault {
         check_new_password(new)?;
         let _l = Lock::exclusive(&self.path)?;
         self.reload()?;
-        // Verifica la contraseña actual.
+        // Check the current password.
         self.file.unwrap_key(old)?;
         let kdf = KdfParams {
             salt: KdfParams::new_default().salt,
@@ -537,19 +537,19 @@ impl Vault {
     }
 }
 
-/// Largo mínimo de una contraseña maestra nueva.
+/// Minimum length of a new master password.
 pub const MIN_PASSWORD_CHARS: usize = 8;
 
 fn check_new_password(p: &str) -> Result<()> {
     if p.chars().count() < MIN_PASSWORD_CHARS {
         return Err(Error::Invalid(format!(
-            "la contraseña maestra debe tener al menos {MIN_PASSWORD_CHARS} caracteres"
+            "the master password must be at least {MIN_PASSWORD_CHARS} characters long"
         )));
     }
     Ok(())
 }
 
-/// Escribe bytes de una bóveda en `path` cuando aún no existe ninguna (restauración inicial).
+/// Writes vault bytes to `path` when none exists yet (initial restore).
 pub fn restore_new(path: &Path, bytes: &[u8], password: &str) -> Result<Vault> {
     if path.exists() {
         return Err(Error::VaultExists(path.display().to_string()));
@@ -564,7 +564,7 @@ pub fn restore_new(path: &Path, bytes: &[u8], password: &str) -> Result<Vault> {
     Vault::unlock(path, password)
 }
 
-/// Escribe un archivo creado ya con permisos 0600 (solo el dueño).
+/// Writes a file created with 0600 permissions from the start (owner only).
 fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create(true).truncate(true);
@@ -604,7 +604,7 @@ mod tests {
     fn crud() {
         let dir = tempfile::tempdir().unwrap();
         let mut v = new_vault(&dir);
-        let e = v.add(ne("API_KEY", "clave de prueba", "s3cr3t")).unwrap();
+        let e = v.add(ne("API_KEY", "test key", "s3cr3t")).unwrap();
         assert!(matches!(
             v.add(ne("api_key", "", "x")),
             Err(Error::DuplicateName(_))
@@ -616,28 +616,27 @@ mod tests {
             .update(
                 "API_KEY",
                 EntryUpdate {
-                    description: Some("nueva".into()),
+                    description: Some("new".into()),
                     value: Some("v2".into()),
                     ..Default::default()
                 },
             )
             .unwrap();
-        assert_eq!(u.description, "nueva");
-        // Sin mínimo y con máximo de 200 caracteres (contados como caracteres, no bytes).
-        v.add(ne("VACIO", "", "")).unwrap();
-        v.add(ne("LARGO", "", &"ñ".repeat(MAX_VALUE_CHARS)))
-            .unwrap();
+        assert_eq!(u.description, "new");
+        // No minimum, and a maximum of 200 characters (counted as characters, not bytes).
+        v.add(ne("EMPTY", "", "")).unwrap();
+        v.add(ne("LONG", "", &"€".repeat(MAX_VALUE_CHARS))).unwrap();
         assert!(v
-            .add(ne("DEMASIADO", "", &"a".repeat(MAX_VALUE_CHARS + 1)))
+            .add(ne("TOO_LONG", "", &"a".repeat(MAX_VALUE_CHARS + 1)))
             .is_err());
-        let largo = EntryUpdate {
+        let long = EntryUpdate {
             value: Some("a".repeat(MAX_VALUE_CHARS + 1)),
             ..Default::default()
         };
-        assert!(v.update("API_KEY", largo).is_err());
-        v.remove("VACIO").unwrap();
-        v.remove("LARGO").unwrap();
-        assert_eq!(v.search("NUEV").unwrap().len(), 1);
+        assert!(v.update("API_KEY", long).is_err());
+        v.remove("EMPTY").unwrap();
+        v.remove("LONG").unwrap();
+        assert_eq!(v.search("NEW").unwrap().len(), 1);
         v.remove("API_KEY").unwrap();
         assert!(v.list().unwrap().is_empty());
         assert!(matches!(v.get("API_KEY"), Err(Error::NotFound(_))));
@@ -648,13 +647,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v.bkv");
         let mut v = new_vault(&dir);
-        v.add(ne("NAME", "descripcion secreta", "valor-super-secreto"))
+        v.add(ne("NAME", "secret description", "super-secret-value"))
             .unwrap();
         let raw = String::from_utf8(fs::read(&path).unwrap()).unwrap();
-        assert!(!raw.contains("valor-super-secreto"));
-        assert!(!raw.contains("descripcion secreta"));
+        assert!(!raw.contains("super-secret-value"));
+        assert!(!raw.contains("secret description"));
         assert!(matches!(
-            Vault::unlock(&path, "mal"),
+            Vault::unlock(&path, "wrong"),
             Err(Error::BadPassword)
         ));
         assert_eq!(Vault::unlock(&path, "pw").unwrap().list().unwrap().len(), 1);
@@ -710,11 +709,11 @@ mod tests {
         let (info, plain) = v.create_token("laptop", Scope::Read).unwrap();
         assert!(plain.starts_with(TOKEN_PREFIX));
         assert_eq!(v.authenticate(&plain).unwrap().unwrap().id, info.id);
-        assert!(v.authenticate("bk_falso").unwrap().is_none());
+        assert!(v.authenticate("bk_fake").unwrap().is_none());
         v.revoke_token("laptop").unwrap();
         assert!(v.authenticate(&plain).unwrap().is_none());
 
-        // El token del servidor es estable y, si se revoca, se renueva.
+        // The server token is stable and, if revoked, gets renewed.
         let s1 = v.server_token().unwrap();
         assert_eq!(v.server_token().unwrap(), s1);
         assert_eq!(
@@ -725,11 +724,11 @@ mod tests {
         let s2 = v.server_token().unwrap();
         assert_ne!(s1, s2);
         assert!(v.authenticate(&s2).unwrap().is_some());
-        // Si el nombre lo usa otro token, no falla: toma otro nombre.
+        // If another token uses the name, it doesn't fail: it takes another name.
         v.revoke_token(SERVER_TOKEN_NAME).unwrap();
         v.create_token(SERVER_TOKEN_NAME, Scope::Read).unwrap();
         let s3 = v.server_token().unwrap();
-        assert_eq!(v.authenticate(&s3).unwrap().unwrap().name, "servidor-2");
+        assert_eq!(v.authenticate(&s3).unwrap().unwrap().name, "server-2");
     }
 
     #[test]
@@ -739,10 +738,10 @@ mod tests {
         let mut v = new_vault(&dir);
         v.add(ne("X", "", "1")).unwrap();
         let snapshot = v.encrypted_bytes().unwrap();
-        assert!(v.change_password("pw", "corta").is_err());
-        v.change_password("pw", "nueva-clave").unwrap();
+        assert!(v.change_password("pw", "short").is_err());
+        v.change_password("pw", "new-password").unwrap();
         assert!(Vault::unlock(&path, "pw").is_err());
-        let mut v2 = Vault::unlock(&path, "nueva-clave").unwrap();
+        let mut v2 = Vault::unlock(&path, "new-password").unwrap();
         v2.add(ne("Y", "", "2")).unwrap();
         assert_eq!(verify_bytes(&snapshot, "pw").unwrap(), 1);
         v2.replace_with(&snapshot, "pw").unwrap();

@@ -1,8 +1,8 @@
-//! Configuración automática en Cloudflare: bucket R2 para respaldos, túnel,
-//! registro DNS y Cloudflare Access con Service Token.
+//! Automatic Cloudflare setup: R2 bucket for backups, tunnel, DNS record and
+//! Cloudflare Access with a Service Token.
 //!
-//! Se autentica con un token de API que el propio asistente ayuda a crear
-//! (ver [`token_template_url`]), así el usuario no necesita tener uno antes.
+//! It authenticates with an API token that the wizard itself helps create
+//! (see [`token_template_url`]), so the user doesn't need one beforehand.
 
 use std::time::Duration;
 
@@ -17,8 +17,8 @@ pub const DEFAULT_API: &str = "https://api.cloudflare.com/client/v4";
 pub const DEFAULT_BUCKET: &str = "brevikey-backups";
 pub const DEFAULT_PORT: u16 = 7878;
 
-/// Permisos que pide el token. Las claves desconocidas el panel las ignora,
-/// por eso se comprueban luego una a una en [`CfApi::preflight`].
+/// Permissions the token requests. The dashboard ignores unknown keys, which
+/// is why they are checked one by one afterwards in [`CfApi::preflight`].
 const TOKEN_PERMISSIONS: &[(&str, &str)] = &[
     ("account_settings", "read"),
     ("workers_r2", "edit"),
@@ -29,7 +29,7 @@ const TOKEN_PERMISSIONS: &[(&str, &str)] = &[
     ("dns", "edit"),
 ];
 
-/// Estado de la instalación en Cloudflare, guardado cifrado en la bóveda.
+/// State of the Cloudflare setup, stored encrypted in the vault.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CloudSetup {
     pub account_id: String,
@@ -41,7 +41,7 @@ pub struct CloudSetup {
     pub service_token_id: Option<String>,
     pub cf_access_client_id: Option<String>,
     pub cf_access_client_secret: Option<String>,
-    /// Puerto local al que apunta el túnel (el de `brevikey serve`).
+    /// Local port the tunnel points to (the one `brevikey serve` uses).
     #[serde(default = "default_port")]
     pub local_port: u16,
 }
@@ -66,7 +66,7 @@ impl CloudSetup {
         format!("https://{}", self.hostname)
     }
 
-    /// Credenciales del Service Token de Access (id, secreto), si se configuró.
+    /// Access Service Token credentials (id, secret), if configured.
     pub fn cf_access(&self) -> Option<(String, String)> {
         self.cf_access_client_id
             .clone()
@@ -74,14 +74,14 @@ impl CloudSetup {
     }
 }
 
-/// URL que abre el panel de Cloudflare con un token ya armado.
+/// URL that opens the Cloudflare dashboard with a pre-filled token.
 pub fn token_template_url() -> String {
     let perms: Vec<Value> = TOKEN_PERMISSIONS
         .iter()
         .map(|(k, t)| json!({"key": k, "type": t}))
         .collect();
     let mut u =
-        url::Url::parse("https://dash.cloudflare.com/profile/api-tokens").expect("url fija");
+        url::Url::parse("https://dash.cloudflare.com/profile/api-tokens").expect("fixed url");
     u.query_pairs_mut()
         .append_pair("permissionGroupKeys", &Value::Array(perms).to_string())
         .append_pair("accountId", "*")
@@ -90,8 +90,8 @@ pub fn token_template_url() -> String {
     u.to_string()
 }
 
-/// Credenciales S3 de R2 derivadas de un token de API: el id del token y el
-/// SHA-256 de su valor.
+/// R2 S3 credentials derived from an API token: the token's id and the
+/// SHA-256 of its value.
 pub fn r2_credentials_from_token(token_id: &str, token_value: &str) -> (String, String) {
     let h = Sha256::digest(token_value.trim().as_bytes());
     (
@@ -113,17 +113,17 @@ pub struct Zone {
     pub account_id: String,
 }
 
-/// Opciones del asistente.
+/// Wizard options.
 #[derive(Debug, Clone)]
 pub struct SetupOptions {
     pub account_id: String,
     pub zone: Zone,
-    /// Nombre completo, p. ej. `keys.midominio.com`.
+    /// Full name, e.g. `keys.mydomain.com`.
     pub hostname: String,
     pub bucket: String,
-    /// Puerto local de `brevikey serve`.
+    /// Local port of `brevikey serve`.
     pub local_port: u16,
-    /// Proteger con Cloudflare Access (Service Token).
+    /// Protect with Cloudflare Access (Service Token).
     pub access: bool,
 }
 
@@ -138,14 +138,14 @@ pub struct CfApi {
     agent: ureq::Agent,
 }
 
-/// Convierte un 403 en un mensaje que dice qué permiso falta. La comprobación
-/// previa solo puede leer, así que un permiso de escritura ausente aparece aquí.
+/// Turns a 403 into a message saying which permission is missing. The preflight
+/// check can only read, so a missing write permission shows up here.
 fn need(perm: &'static str) -> impl FnOnce(Error) -> Error {
     move |e| {
         match e {
         Error::CloudApi { status: 403, .. } => Error::Cloud(format!(
-            "al token le falta el permiso «{perm}» (Cloudflare respondió 403). Edítalo en \
-             dash.cloudflare.com/profile/api-tokens y vuelve a correr el asistente: lo ya creado se reutiliza."
+            "the token is missing the \"{perm}\" permission (Cloudflare returned 403). Edit it at \
+             dash.cloudflare.com/profile/api-tokens and run the wizard again: whatever was already created is reused."
         )),
         e => e,
     }
@@ -191,7 +191,7 @@ impl CfApi {
                     "POST" => self.agent.post(&url),
                     "PUT" => self.agent.put(&url),
                     "PATCH" => self.agent.patch(&url),
-                    _ => return Err(api_err(format!("método {m}"))),
+                    _ => return Err(api_err(format!("method {m}"))),
                 };
                 req.header("Authorization", &auth)
                     .header("Content-Type", "application/json")
@@ -239,13 +239,13 @@ impl CfApi {
         serde_json::from_value(v).map_err(api_err)
     }
 
-    /// Verifica el token y devuelve su id.
+    /// Verifies the token and returns its id.
     pub fn verify(&self) -> Result<String> {
         let v = self.call("GET", "/user/tokens/verify", None)?;
         v.get("id")
             .and_then(Value::as_str)
             .map(str::to_string)
-            .ok_or_else(|| api_err("token sin id"))
+            .ok_or_else(|| api_err("token has no id"))
     }
 
     pub fn accounts(&self) -> Result<Vec<Named>> {
@@ -267,8 +267,8 @@ impl CfApi {
             .collect())
     }
 
-    /// Comprueba que el token tenga cada permiso necesario. Devuelve la lista
-    /// de permisos que faltan (en lenguaje del panel de Cloudflare).
+    /// Checks that the token has every required permission. Returns the list
+    /// of missing permissions (worded as in the Cloudflare dashboard).
     pub fn preflight(&self, account_id: &str, zone_id: &str) -> Vec<&'static str> {
         let checks: [(&str, String); 5] = [
             (
@@ -324,7 +324,7 @@ impl CfApi {
         }
     }
 
-    /// Crea (o reutiliza) un túnel gestionado por Cloudflare. Devuelve (id, token).
+    /// Creates (or reuses) a Cloudflare-managed tunnel. Returns (id, token).
     pub fn ensure_tunnel(&self, account_id: &str, name: &str) -> Result<(String, String)> {
         let existing: Vec<Value> = self.list(&format!(
             "/accounts/{account_id}/cfd_tunnel?is_deleted=false&name={}",
@@ -344,7 +344,7 @@ impl CfApi {
                 )?;
                 let id = v["id"]
                     .as_str()
-                    .ok_or_else(|| api_err("túnel sin id"))?
+                    .ok_or_else(|| api_err("tunnel has no id"))?
                     .to_string();
                 if let Some(t) = v["token"].as_str() {
                     return Ok((id, t.to_string()));
@@ -359,7 +359,7 @@ impl CfApi {
         )?;
         let tok = tok
             .as_str()
-            .ok_or_else(|| api_err("token de túnel vacío"))?
+            .ok_or_else(|| api_err("empty tunnel token"))?
             .to_string();
         Ok((id, tok))
     }
@@ -404,9 +404,9 @@ impl CfApi {
         Ok(())
     }
 
-    /// Crea un Service Token o, si ya existe uno con ese nombre, rota su
-    /// secreto (el client_id se mantiene). Así volver a correr el asistente no
-    /// deja tokens huérfanos. Devuelve (id, client_id, client_secret).
+    /// Creates a Service Token or, if one with that name already exists, rotates
+    /// its secret (the client_id stays the same). That way, running the wizard
+    /// again leaves no orphaned tokens. Returns (id, client_id, client_secret).
     pub fn create_service_token(
         &self,
         account_id: &str,
@@ -417,7 +417,7 @@ impl CfApi {
         let s = |v: &Value, k: &str| {
             v[k].as_str()
                 .map(str::to_string)
-                .ok_or_else(|| api_err(format!("falta {k}")))
+                .ok_or_else(|| api_err(format!("missing {k}")))
         };
         if let Some(t) = existing.iter().find(|t| t["name"] == name) {
             let id = s(t, "id")?;
@@ -436,8 +436,8 @@ impl CfApi {
         Ok((s(&v, "id")?, s(&v, "client_id")?, s(&v, "client_secret")?))
     }
 
-    /// Crea o actualiza la aplicación de Access para `hostname`, permitiendo
-    /// solo al Service Token indicado. Devuelve el id de la aplicación.
+    /// Creates or updates the Access application for `hostname`, allowing only
+    /// the given Service Token. Returns the application's id.
     pub fn ensure_access_app(
         &self,
         account_id: &str,
@@ -469,7 +469,7 @@ impl CfApi {
         };
         let policy_id = policy["id"]
             .as_str()
-            .ok_or_else(|| api_err("política sin id"))?
+            .ok_or_else(|| api_err("policy has no id"))?
             .to_string();
         let body = json!({
             "name": format!("BreviKey ({hostname})"),
@@ -498,17 +498,17 @@ impl CfApi {
         v["id"]
             .as_str()
             .map(str::to_string)
-            .ok_or_else(|| api_err("aplicación sin id"))
+            .ok_or_else(|| api_err("application has no id"))
     }
 
-    /// Ejecuta toda la configuración. `progress` recibe un mensaje por paso.
+    /// Runs the whole setup. `progress` receives one message per step.
     pub fn run_setup(
         &self,
         opts: &SetupOptions,
         mut progress: impl FnMut(&str),
     ) -> Result<SetupResult> {
         let a = &opts.account_id;
-        progress("Verificando el token…");
+        progress("Verifying the token…");
         let token_id = self.verify()?;
 
         let missing = self.preflight(a, &opts.zone.id);
@@ -519,12 +519,12 @@ impl CfApi {
             .collect();
         if !missing.is_empty() {
             return Err(Error::Cloud(format!(
-                "al token le faltan permisos: {}. Edítalo en dash.cloudflare.com/profile/api-tokens y vuelve a intentarlo.",
+                "the token is missing permissions: {}. Edit it at dash.cloudflare.com/profile/api-tokens and try again.",
                 missing.join(", ")
             )));
         }
 
-        progress(&format!("Creando bucket R2 «{}»…", opts.bucket));
+        progress(&format!("Creating R2 bucket \"{}\"…", opts.bucket));
         let backup = match self.ensure_bucket(a, &opts.bucket) {
             Ok(()) => {
                 let (key, secret) = r2_credentials_from_token(&token_id, &self.token);
@@ -538,14 +538,14 @@ impl CfApi {
             }
             Err(e) => {
                 progress(&format!(
-                    "Aviso: no se pudo preparar R2 ({e}). Puedes configurarlo después."
+                    "Warning: couldn't set up R2 ({e}). You can configure it later."
                 ));
                 None
             }
         };
 
         let tunnel_name = format!("brevikey-{}", opts.hostname.replace('.', "-"));
-        progress(&format!("Creando túnel «{tunnel_name}»…"));
+        progress(&format!("Creating tunnel \"{tunnel_name}\"…"));
         const TUNNEL: &str = "Account · Cloudflare Tunnel · Edit";
         let (tunnel_id, tunnel_token) =
             self.ensure_tunnel(a, &tunnel_name).map_err(need(TUNNEL))?;
@@ -557,7 +557,7 @@ impl CfApi {
         )
         .map_err(need(TUNNEL))?;
 
-        progress(&format!("Apuntando {} al túnel…", opts.hostname));
+        progress(&format!("Pointing {} to the tunnel…", opts.hostname));
         self.upsert_cname(
             &opts.zone.id,
             &opts.hostname,
@@ -578,7 +578,7 @@ impl CfApi {
             local_port: opts.local_port,
         };
         if opts.access {
-            progress("Protegiendo con Cloudflare Access (Service Token)…");
+            progress("Protecting with Cloudflare Access (Service Token)…");
             let (st_id, cid, secret) = self
                 .create_service_token(a, &format!("BreviKey {}", opts.hostname))
                 .map_err(need("Account · Access: Service Tokens · Edit"))?;
@@ -590,7 +590,7 @@ impl CfApi {
             cloud.cf_access_client_id = Some(cid);
             cloud.cf_access_client_secret = Some(secret);
         }
-        progress("Listo.");
+        progress("Done.");
         Ok(SetupResult { cloud, backup })
     }
 }

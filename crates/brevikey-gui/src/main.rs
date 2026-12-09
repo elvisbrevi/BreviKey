@@ -1,4 +1,4 @@
-//! Interfaz de escritorio de BreviKey, hecha con gpui (vía GPUI Kit).
+//! BreviKey desktop GUI, built with gpui (via GPUI Kit).
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -15,10 +15,10 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
-// Íconos que no vienen en el conjunto por defecto de GPUI Kit.
+// Icons not included in GPUI Kit's default set.
 gpui_kit::assets::icon_assets!(ExtraIcons, [Monitor]);
 
-/// Íconos por defecto más `ExtraIcons`, sin embeber el catálogo completo (~7 MB).
+/// Default icons plus `ExtraIcons`, without embedding the full catalog (~7 MB).
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -36,7 +36,7 @@ impl AssetSource for AppAssets {
     }
 }
 
-/// Segundos tras los que se limpia el portapapeles después de copiar.
+/// Seconds after copying before the clipboard is cleared.
 const CLIPBOARD_CLEAR_SECS: u64 = 30;
 
 #[derive(PartialEq)]
@@ -45,8 +45,8 @@ enum Screen {
     Unlocked,
 }
 
-/// Tema de la interfaz. Por defecto sigue al sistema; la elección se guarda en la carpeta de
-/// datos de BreviKey (si no se puede escribir, se usa el del sistema la próxima vez).
+/// UI theme. Follows the system by default; the choice is saved in BreviKey's data folder
+/// (if it can't be written, the system theme is used next time).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThemePref {
     System,
@@ -56,25 +56,25 @@ enum ThemePref {
 
 impl ThemePref {
     fn file() -> PathBuf {
-        paths::home_dir().join("tema-gui")
+        paths::home_dir().join("gui-theme")
     }
 
     fn load() -> Self {
-        match std::fs::read_to_string(Self::file())
-            .as_deref()
-            .map(str::trim)
-        {
-            Ok("claro") => Self::Light,
-            Ok("oscuro") => Self::Dark,
+        // Fall back to the pre-English file name and values.
+        let saved = std::fs::read_to_string(Self::file())
+            .or_else(|_| std::fs::read_to_string(paths::home_dir().join("tema-gui")));
+        match saved.as_deref().map(str::trim) {
+            Ok("light" | "claro") => Self::Light,
+            Ok("dark" | "oscuro") => Self::Dark,
             _ => Self::System,
         }
     }
 
     fn save(self) {
         let key = match self {
-            Self::System => "sistema",
-            Self::Light => "claro",
-            Self::Dark => "oscuro",
+            Self::System => "system",
+            Self::Light => "light",
+            Self::Dark => "dark",
         };
         let _ = std::fs::create_dir_all(paths::home_dir());
         let _ = std::fs::write(Self::file(), key);
@@ -106,9 +106,9 @@ impl ThemePref {
 
     fn label(self) -> &'static str {
         match self {
-            Self::System => "Tema: del sistema",
-            Self::Light => "Tema: claro",
-            Self::Dark => "Tema: oscuro",
+            Self::System => "Theme: system",
+            Self::Light => "Theme: light",
+            Self::Dark => "Theme: dark",
         }
     }
 }
@@ -131,11 +131,11 @@ struct BreviKeyApp {
     vault: Option<Vault>,
     master: zeroize::Zeroizing<String>,
 
-    // Pantalla de desbloqueo / creación.
+    // Unlock / create screen.
     password: Entity<InputState>,
     password_confirm: Entity<InputState>,
 
-    // Pantalla principal.
+    // Main screen.
     entries: Vec<EntrySummary>,
     selected: Option<String>,
     pane: Pane,
@@ -147,12 +147,12 @@ struct BreviKeyApp {
     f_value: Entity<InputState>,
     theme_pref: ThemePref,
 
-    // Cambio de contraseña maestra.
+    // Master password change.
     pw_old: Entity<InputState>,
     pw_new: Entity<InputState>,
     pw_confirm: Entity<InputState>,
 
-    // Respaldo. Con `b_s3`, `b_account` guarda la región de AWS.
+    // Backup. With `b_s3`, `b_account` holds the AWS region.
     b_s3: bool,
     b_account: Entity<InputState>,
     b_bucket: Entity<InputState>,
@@ -163,19 +163,19 @@ struct BreviKeyApp {
     reload_backup_form: bool,
     b_restore_pw: Entity<InputState>,
 
-    // Asistente de Cloudflare.
+    // Cloudflare wizard.
     cf_token: Entity<InputState>,
     cf_sub: Entity<InputState>,
     cf_zones: Vec<Zone>,
     cf_zone: Option<usize>,
     cf_log: Vec<String>,
     cloud: Option<CloudSetup>,
-    /// Conexión fija del servidor (URL + token): la misma siempre, para mostrar y copiar.
+    /// Fixed server connection (URL + token): always the same, to show and copy.
     connection: Option<brevikey_core::daemon::Connection>,
-    /// Servidor MCP en segundo plano (compartido con `brevikey server`), si está encendido.
+    /// Background MCP server (shared with `brevikey server`), if it is on.
     server: Option<brevikey_core::daemon::ServerInfo>,
     server_busy: bool,
-    /// Sube con cada encendido/apagado: un sondeo iniciado antes no pisa el resultado.
+    /// Bumped on every on/off: a poll started earlier doesn't overwrite the result.
     server_epoch: u64,
     confirm_restore: bool,
 
@@ -196,10 +196,10 @@ fn input(
 impl BreviKeyApp {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let path = paths::vault_path();
-        let password = input(window, cx, "Contraseña maestra", true);
-        let password_confirm = input(window, cx, "Repite la contraseña", true);
-        // El valor puede ser cualquier dato (clave, usuario, ID…), pero se oculta como una contraseña.
-        let f_value = input(window, cx, "Valor privado", true);
+        let password = input(window, cx, "Master password", true);
+        let password_confirm = input(window, cx, "Repeat the password", true);
+        // The value can be any data (key, username, ID…), but it's masked like a password.
+        let f_value = input(window, cx, "Private value", true);
         let theme_pref = ThemePref::load();
         theme_pref.apply(window, cx);
         let mut subs = vec![cx.observe_window_appearance(window, |this, window, cx| {
@@ -207,7 +207,7 @@ impl BreviKeyApp {
                 ThemePref::System.apply(window, cx);
             }
         })];
-        // Refleja si el servidor se encendió o apagó desde el CLI.
+        // Reflect whether the server was turned on or off from the CLI.
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_secs(5)).await;
             let alive = this.update(cx, |this, cx| {
@@ -241,21 +241,21 @@ impl BreviKeyApp {
             pane: Pane::Empty,
             revealed: None,
             confirm_delete: false,
-            search: input(window, cx, "Buscar…", false),
-            f_name: input(window, cx, "NOMBRE_UNICO", false),
-            f_desc: input(window, cx, "Descripción: qué es y para qué sirve", false),
-            f_value,
-            theme_pref,
-            pw_old: input(window, cx, "Contraseña actual", true),
-            pw_new: input(window, cx, "Nueva contraseña", true),
-            pw_confirm: input(window, cx, "Repite la nueva contraseña", true),
-            b_s3: false,
-            b_account: input(
+            search: input(window, cx, "Search…", false),
+            f_name: input(window, cx, "UNIQUE_NAME", false),
+            f_desc: input(
                 window,
                 cx,
-                "Account ID de Cloudflare o región de AWS",
+                "Description: what it is and what it's for",
                 false,
             ),
+            f_value,
+            theme_pref,
+            pw_old: input(window, cx, "Current password", true),
+            pw_new: input(window, cx, "New password", true),
+            pw_confirm: input(window, cx, "Repeat the new password", true),
+            b_s3: false,
+            b_account: input(window, cx, "Cloudflare Account ID or AWS region", false),
             b_bucket: input(window, cx, "Bucket", false),
             b_key: input(window, cx, "Access Key ID", false),
             b_secret: input(window, cx, "Secret Access Key", true),
@@ -264,10 +264,10 @@ impl BreviKeyApp {
             b_restore_pw: input(
                 window,
                 cx,
-                "Contraseña del respaldo (solo si es distinta a la actual)",
+                "Backup password (only if different from the current one)",
                 true,
             ),
-            cf_token: input(window, cx, "Pega aquí el token de Cloudflare", true),
+            cf_token: input(window, cx, "Paste the Cloudflare token here", true),
             cf_sub: cx.new(|cx| InputState::new(window, cx).default_value("keys")),
             cf_zones: Vec::new(),
             cf_zone: None,
@@ -300,12 +300,12 @@ impl BreviKeyApp {
         }
     }
 
-    // ----- Desbloqueo ----------------------------------------------------
+    // ----- Unlock -------------------------------------------------------
 
     fn unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pw = zeroize::Zeroizing::new(self.password.read(cx).value().to_string());
         if pw.is_empty() {
-            self.set_status("Escribe la contraseña", true);
+            self.set_status("Enter the password", true);
             cx.notify();
             return;
         }
@@ -313,7 +313,7 @@ impl BreviKeyApp {
         let result = if creating {
             let confirm = self.password_confirm.read(cx).value().to_string();
             if *pw != confirm {
-                self.set_status("Las contraseñas no coinciden", true);
+                self.set_status("Passwords don't match", true);
                 cx.notify();
                 return;
             }
@@ -339,7 +339,7 @@ impl BreviKeyApp {
                     .and_then(|v| v.cloud_setup().ok().flatten());
                 self.load_connection();
                 if creating {
-                    // Primera vez: llevar directo al asistente de acceso remoto.
+                    // First run: go straight to the remote access wizard.
                     self.pane = Pane::Cloud;
                 }
             }
@@ -377,7 +377,7 @@ impl BreviKeyApp {
         }
     }
 
-    // ----- Secretos -------------------------------------------------------
+    // ----- Secrets --------------------------------------------------------
 
     fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.selected = Some(id);
@@ -412,8 +412,8 @@ impl BreviKeyApp {
             .update(cx, |s, cx| s.set_value(e.name.clone(), window, cx));
         self.f_desc
             .update(cx, |s, cx| s.set_value(e.description.clone(), window, cx));
-        // El valor no se carga: no se expone en pantalla y el campo de una línea no puede
-        // dañar valores antiguos con saltos de línea. Vacío = se mantiene el actual.
+        // The value isn't loaded: it isn't exposed on screen and the single-line field can't
+        // damage older values with line breaks. Empty = keep the current one.
         self.f_value.update(cx, |s, cx| s.set_value("", window, cx));
         self.pane = Pane::Edit;
         self.status = None;
@@ -444,9 +444,9 @@ impl BreviKeyApp {
         };
         if let Some(e) = self.report(r) {
             let msg = if self.pane == Pane::New {
-                "Guardado"
+                "Saved"
             } else {
-                "Actualizado"
+                "Updated"
             };
             self.set_status(format!("{msg}: {}", e.name), false);
             self.selected = Some(e.id.clone());
@@ -469,7 +469,7 @@ impl BreviKeyApp {
         };
         let r = v.remove(&id);
         if let Some(e) = self.report(r) {
-            self.set_status(format!("Eliminado: {}", e.name), false);
+            self.set_status(format!("Deleted: {}", e.name), false);
             self.selected = None;
             self.pane = Pane::Empty;
             self.refresh();
@@ -500,7 +500,7 @@ impl BreviKeyApp {
         cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
         self.set_status(
             format!(
-                "Copiado «{}». Se limpiará del portapapeles en {CLIPBOARD_CLEAR_SECS} s",
+                "Copied \"{}\". Clipboard will be cleared in {CLIPBOARD_CLEAR_SECS} s",
                 e.name
             ),
             false,
@@ -520,7 +520,7 @@ impl BreviKeyApp {
         cx.notify();
     }
 
-    // ----- Respaldo -------------------------------------------------------
+    // ----- Backup --------------------------------------------------------
 
     fn load_backup_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(v) = self.vault.as_mut() else { return };
@@ -599,7 +599,7 @@ impl BreviKeyApp {
         }
     }
 
-    /// Al cambiar de proveedor se vacían los campos: las credenciales de uno no sirven en el otro.
+    /// Switching provider clears the fields: one provider's credentials don't work on the other.
     fn set_provider(&mut self, s3: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.b_s3 != s3 {
             self.b_s3 = s3;
@@ -613,9 +613,9 @@ impl BreviKeyApp {
     fn change_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let val = |e: &Entity<InputState>| zeroize::Zeroizing::new(e.read(cx).value().to_string());
         let (old, new, confirm) = (val(&self.pw_old), val(&self.pw_new), val(&self.pw_confirm));
-        // La contraseña actual y el largo mínimo los valida el núcleo.
+        // The core validates the current password and minimum length.
         if *new != *confirm {
-            self.set_status("Las contraseñas nuevas no coinciden", true);
+            self.set_status("New passwords don't match", true);
             cx.notify();
             return;
         }
@@ -627,7 +627,7 @@ impl BreviKeyApp {
                 s.update(cx, |s, cx| s.set_value("", window, cx));
             }
             self.set_status(
-                "Contraseña cambiada. Los respaldos anteriores siguen usando la contraseña antigua.",
+                "Password changed. Earlier backups still use the old password.",
                 false,
             );
         }
@@ -654,7 +654,7 @@ impl BreviKeyApp {
             .iter()
             .any(|s| s.is_empty())
         {
-            self.set_status("Completa todos los campos del respaldo", true);
+            self.set_status("Fill in all backup fields", true);
             cx.notify();
             return false;
         }
@@ -664,10 +664,7 @@ impl BreviKeyApp {
         let r = v.set_backup_config(Some(cfg));
         let ok = self.report(r).is_some();
         if ok {
-            self.set_status(
-                "Configuración de respaldo guardada (cifrada en la bóveda)",
-                false,
-            );
+            self.set_status("Backup settings saved (encrypted in the vault)", false);
         }
         cx.notify();
         ok
@@ -684,7 +681,7 @@ impl BreviKeyApp {
         };
         let cfg = self.backup_form(cx);
         self.busy = true;
-        self.set_status("Subiendo respaldo…", false);
+        self.set_status("Uploading backup…", false);
         cx.notify();
         let task = cx
             .background_executor()
@@ -694,7 +691,7 @@ impl BreviKeyApp {
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
                 match r {
-                    Ok(key) => this.set_status(format!("Respaldo subido: {key}"), false),
+                    Ok(key) => this.set_status(format!("Backup uploaded: {key}"), false),
                     Err(e) => this.set_status(e.to_string(), true),
                 }
                 cx.notify();
@@ -710,7 +707,7 @@ impl BreviKeyApp {
         if !self.confirm_restore {
             self.confirm_restore = true;
             self.set_status(
-                "Se reemplazará la bóveda actual por el último respaldo. Pulsa de nuevo para confirmar.",
+                "The current vault will be replaced with the latest backup. Click again to confirm.",
                 true,
             );
             cx.notify();
@@ -720,7 +717,7 @@ impl BreviKeyApp {
         let cfg = self.backup_form(cx);
         let restore_pw = self.b_restore_pw.read(cx).value().to_string();
         self.busy = true;
-        self.set_status("Descargando respaldo…", false);
+        self.set_status("Downloading backup…", false);
         cx.notify();
         let task = cx
             .background_executor()
@@ -729,7 +726,7 @@ impl BreviKeyApp {
             let r = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.busy = false;
-                // El respaldo puede venir de antes de un cambio de contraseña.
+                // The backup may predate a password change.
                 let pw = if restore_pw.is_empty() {
                     this.master.clone()
                 } else {
@@ -741,17 +738,17 @@ impl BreviKeyApp {
                 });
                 match res {
                     Ok(()) => {
-                        // A partir de ahora la contraseña maestra es la del respaldo.
+                        // From now on the master password is the backup's.
                         this.master = pw;
                         this.reload_backup_form = true;
                         this.refresh();
                         this.selected = None;
                         this.set_status(
-                            "Respaldo restaurado (la bóveda anterior quedó como .prev)",
+                            "Backup restored (the previous vault was kept as .prev)",
                             false,
                         );
                     }
-                    Err(e) => this.set_status(format!("No se pudo restaurar: {e}"), true),
+                    Err(e) => this.set_status(format!("Restore failed: {e}"), true),
                 }
                 cx.notify();
             });
@@ -759,15 +756,15 @@ impl BreviKeyApp {
         .detach();
     }
 
-    // ----- Asistente de Cloudflare ---------------------------------------
+    // ----- Cloudflare wizard ------------------------------------------
 
     fn cf_find_zones(&mut self, cx: &mut Context<Self>) {
         let token = self.cf_token.read(cx).value().trim().to_string();
         if token.is_empty() {
-            return self.set_status("Primero pega el token de Cloudflare", true);
+            return self.set_status("Paste the Cloudflare token first", true);
         }
         self.busy = true;
-        self.set_status("Consultando tu cuenta de Cloudflare…", false);
+        self.set_status("Checking your Cloudflare account…", false);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let api = CfApi::new(&token);
@@ -780,15 +777,15 @@ impl BreviKeyApp {
                 this.busy = false;
                 match r {
                     Ok(z) if z.is_empty() => this.set_status(
-                        "Tu cuenta no tiene dominios activos. Agrega uno en Cloudflare y vuelve a intentarlo.",
+                        "Your account has no active domains. Add one in Cloudflare and try again.",
                         true,
                     ),
                     Ok(z) => {
                         this.cf_zone = (z.len() == 1).then_some(0);
                         this.cf_zones = z;
-                        this.set_status("Token válido. Elige el dominio.", false);
+                        this.set_status("Token is valid. Choose the domain.", false);
                     }
-                    Err(e) => this.set_status(format!("Token no válido: {e}"), true),
+                    Err(e) => this.set_status(format!("Invalid token: {e}"), true),
                 }
                 cx.notify();
             });
@@ -811,7 +808,7 @@ impl BreviKeyApp {
             return;
         }
         let (Some(i), Some(hostname)) = (self.cf_zone, self.cf_hostname(cx)) else {
-            return self.set_status("Elige un dominio", true);
+            return self.set_status("Choose a domain", true);
         };
         let zone = self.cf_zones[i].clone();
         let token = self.cf_token.read(cx).value().trim().to_string();
@@ -825,15 +822,15 @@ impl BreviKeyApp {
         };
         self.busy = true;
         self.cf_log.clear();
-        self.set_status("Configurando Cloudflare… puede tardar un minuto", false);
+        self.set_status("Setting up Cloudflare… this may take a minute", false);
         cx.notify();
         let task = cx.background_executor().spawn(async move {
             let mut log = Vec::new();
             let r = CfApi::new(&token).run_setup(&opts, |m| log.push(m.to_string()));
             if r.is_ok() {
                 match brevikey_core::cloudflared::ensure() {
-                    Ok(p) => log.push(format!("cloudflared listo en {}", p.display())),
-                    Err(e) => log.push(format!("Aviso: {e}")),
+                    Ok(p) => log.push(format!("cloudflared ready at {}", p.display())),
+                    Err(e) => log.push(format!("Warning: {e}")),
                 }
             }
             (r, log)
@@ -847,7 +844,7 @@ impl BreviKeyApp {
                     Ok(res) => {
                         let saved = this.vault.as_mut().map(|v| {
                             v.set_cloud_setup(Some(res.cloud.clone()))?;
-                            // No pisar un respaldo en AWS S3 que el usuario ya eligió.
+                            // Don't overwrite an AWS S3 backup the user already chose.
                             let keep_s3 =
                                 matches!(v.backup_config()?, Some(BackupConfig::AwsS3 { .. }));
                             if let Some(b) = res.backup.clone().filter(|_| !keep_s3) {
@@ -859,7 +856,7 @@ impl BreviKeyApp {
                             this.set_status(e.to_string(), true);
                         } else {
                             this.reload_backup_form = true;
-                            this.set_status(format!("Listo: {}", res.cloud.public_url()), false);
+                            this.set_status(format!("Done: {}", res.cloud.public_url()), false);
                             this.cloud = Some(res.cloud);
                             this.load_connection();
                         }
@@ -872,10 +869,10 @@ impl BreviKeyApp {
         .detach();
     }
 
-    /// Comando fijo para agregar el MCP en otras máquinas (se calcula una vez por sesión).
-    /// Recalcula el comando con el token actual y el servidor encendido. Se llama al
-    /// desbloquear, al cambiar el estado del servidor y en el sondeo de 5 s (así un token
-    /// revocado desde el CLI se actualiza solo); nunca desde el render.
+    /// Fixed command to add the MCP on other machines (computed once per session).
+    /// Recomputes the command with the current token and running server. Called on
+    /// unlock, when the server state changes and in the 5 s poll (so a token revoked
+    /// from the CLI updates on its own); never from render.
     fn load_connection(&mut self) {
         let Some(v) = self.vault.as_mut() else { return };
         let token = v.server_token();
@@ -905,7 +902,7 @@ impl BreviKeyApp {
             .find(|p| p.exists())
     }
 
-    /// Consulta el estado real (puede haberse encendido o apagado desde el CLI).
+    /// Queries the real state (it may have been turned on or off from the CLI).
     fn refresh_server(&mut self, cx: &mut Context<Self>) {
         let epoch = self.server_epoch;
         let task = cx
@@ -931,8 +928,8 @@ impl BreviKeyApp {
     fn apply_server(&mut self, info: Option<brevikey_core::daemon::ServerInfo>) {
         self.set_status(
             match &info {
-                Some(i) => format!("Servidor MCP encendido en {}", i.url()),
-                None => "Servidor MCP apagado".into(),
+                Some(i) => format!("MCP server on at {}", i.url()),
+                None => "MCP server off".into(),
             },
             false,
         );
@@ -940,8 +937,8 @@ impl BreviKeyApp {
         self.load_connection();
     }
 
-    /// Enciende o apaga el servidor MCP en segundo plano. Sigue encendido aunque se cierre
-    /// o bloquee la app, igual que con `brevikey server on`.
+    /// Turns the background MCP server on or off. It stays on even if the app is closed
+    /// or locked, just like `brevikey server on`.
     fn toggle_server(&mut self, cx: &mut Context<Self>) {
         if self.server_busy {
             return;
@@ -950,7 +947,7 @@ impl BreviKeyApp {
         let cli = Self::cli_path();
         if turn_on && cli.is_none() {
             return self.set_status(
-                "No encuentro el comando `brevikey`. Instálalo para poder encender el servidor.",
+                "Can't find the `brevikey` command. Install it to turn the server on.",
                 true,
             );
         }
@@ -960,9 +957,9 @@ impl BreviKeyApp {
         self.server_epoch += 1;
         self.set_status(
             if turn_on {
-                "Encendiendo servidor…"
+                "Starting server…"
             } else {
-                "Apagando servidor…"
+                "Stopping server…"
             },
             false,
         );
@@ -972,11 +969,11 @@ impl BreviKeyApp {
                     .map(|_| None)
                     .map_err(|e| e.to_string());
             }
-            // Errores a un archivo y no a una tubería: en Windows el servidor heredaría la
-            // tubería y esta espera no terminaría hasta apagarlo.
+            // Errors go to a file, not a pipe: on Windows the server would inherit the
+            // pipe and this wait wouldn't end until it was stopped.
             let err_path = paths::home_dir().join("server-on.err");
             let err_file = std::fs::File::create(&err_path).map_err(|e| e.to_string())?;
-            let status = std::process::Command::new(cli.expect("comprobado arriba"))
+            let status = std::process::Command::new(cli.expect("checked above"))
                 .arg("--vault")
                 .arg(&path)
                 .args(["server", "on"])
@@ -999,7 +996,7 @@ impl BreviKeyApp {
                 this.server_busy = false;
                 match r {
                     Ok(info) => this.apply_server(info),
-                    Err(e) => this.set_status(format!("Servidor MCP: {e}"), true),
+                    Err(e) => this.set_status(format!("MCP server: {e}"), true),
                 }
                 cx.notify();
             });
@@ -1008,7 +1005,7 @@ impl BreviKeyApp {
         cx.notify();
     }
 
-    /// URL fija y comando para agregar el MCP en otra máquina, con botón para copiar.
+    /// Fixed URL and command to add the MCP on another machine, with a copy button.
     fn connection_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(conn) = self.connection.clone() else {
             return div().into_any_element();
@@ -1029,18 +1026,18 @@ impl BreviKeyApp {
             .gap_2()
             .child(Self::field(
                 if brevikey_core::cloudflared::is_quick_url(&conn.url) {
-                    "URL del servidor (temporal)"
+                    "Server URL (temporary)"
                 } else {
-                    "URL del servidor"
+                    "Server URL"
                 },
                 cx,
             ))
             .child(mono(conn.url.clone()))
             .child(Self::field(
                 if conn.public {
-                    "En cada máquina remota, agrega el MCP a Claude Code con"
+                    "On each remote machine, add the MCP to Claude Code with"
                 } else {
-                    "En esta máquina, agrega el MCP a Claude Code con"
+                    "On this machine, add the MCP to Claude Code with"
                 },
                 cx,
             ))
@@ -1049,10 +1046,10 @@ impl BreviKeyApp {
                 div().flex().gap_2().child(
                     Button::new("copy-conn")
                         .primary()
-                        .label("Copiar comando")
+                        .label("Copy command")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
-                            this.set_status("Comando copiado", false);
+                            this.set_status("Command copied", false);
                             cx.notify();
                         })),
                 ),
@@ -1062,7 +1059,7 @@ impl BreviKeyApp {
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
-                        .child(format!("Aviso: {w}")),
+                        .child(format!("Warning: {w}")),
                 )
             })
             .into_any_element()
@@ -1070,9 +1067,9 @@ impl BreviKeyApp {
 
     fn server_label(&self) -> &'static str {
         match (self.server_busy, &self.server) {
-            (true, _) => "Servidor MCP: …",
-            (false, Some(_)) => "● Servidor MCP encendido",
-            (false, None) => "○ Servidor MCP apagado",
+            (true, _) => "MCP server: …",
+            (false, Some(_)) => "● MCP server on",
+            (false, None) => "○ MCP server off",
         }
     }
 
@@ -1084,9 +1081,9 @@ impl BreviKeyApp {
             .disabled(self.server_busy)
             .label(label)
             .tooltip(if self.server.is_some() {
-                "Pulsa para apagarlo"
+                "Click to turn it off"
             } else {
-                "Pulsa para encenderlo: los agentes conectados podrán leer tus variables"
+                "Click to turn it on: connected agents will be able to read your secrets"
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_server(cx)))
     }
@@ -1106,15 +1103,15 @@ impl BreviKeyApp {
         let mut col = div()
             .v_flex()
             .gap_3()
-            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Acceso remoto para agentes"))
+            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Remote access for agents"))
             .child(div().text_sm().text_color(muted).child(
-                "Configura todo en tu cuenta de Cloudflare: túnel, dominio, Access y respaldos en R2. \
-                 Las demás máquinas no necesitan instalar nada.",
+                "Sets up everything in your Cloudflare account: tunnel, domain, Access and R2 backups. \
+                 Other machines don't need to install anything.",
             ));
 
         if let Some(cloud) = self.cloud.clone() {
             col = col
-                .child(div().child(format!("✅ Configurado en {}", cloud.public_url())))
+                .child(div().child(format!("✅ Set up at {}", cloud.public_url())))
                 .child(
                     div()
                         .flex()
@@ -1122,21 +1119,18 @@ impl BreviKeyApp {
                         .child(
                             Button::new("to-server")
                                 .primary()
-                                .label("Ver URL y comando")
+                                .label("View URL and command")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.pane = Pane::Server;
                                     cx.notify();
                                 })),
                         )
-                        .child(
-                            Button::new("redo")
-                                .ghost()
-                                .label("Volver a configurar")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cloud = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        .child(Button::new("redo").ghost().label("Set up again").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.cloud = None;
+                                cx.notify();
+                            }),
+                        )),
                 );
             if !self.cf_log.is_empty() {
                 col = col.child(mono(self.cf_log.join("\n")));
@@ -1145,20 +1139,20 @@ impl BreviKeyApp {
         }
 
         col = col
-            .child(Self::field("Paso 1 · Inicia sesión en Cloudflare y crea el token (ya va con los permisos justos)", cx))
+            .child(Self::field("Step 1 · Sign in to Cloudflare and create the token (it comes with just the right permissions)", cx))
             .child(div().flex().child(
                 Button::new("open-cf")
                     .outline()
-                    .label("Abrir Cloudflare")
+                    .label("Open Cloudflare")
                     .on_click(cx.listener(|_, _, _, cx| cx.open_url(&cloudflare::token_template_url()))),
             ))
-            .child(Self::field("Paso 2 · Pega el token", cx))
+            .child(Self::field("Step 2 · Paste the token", cx))
             .child(Input::new(&self.cf_token).mask_toggle())
             .child(div().flex().child(
                 Button::new("zones")
                     .outline()
                     .loading(self.busy && self.cf_zones.is_empty())
-                    .label("Buscar mis dominios")
+                    .label("Find my domains")
                     .on_click(cx.listener(|this, _, _, cx| this.cf_find_zones(cx))),
             ));
         if !self.cf_zones.is_empty() {
@@ -1182,18 +1176,18 @@ impl BreviKeyApp {
                 .collect();
             let host = self.cf_hostname(cx).unwrap_or_default();
             col = col
-                .child(Self::field("Paso 3 · Elige el dominio y el subdominio", cx))
+                .child(Self::field("Step 3 · Choose the domain and subdomain", cx))
                 .child(div().flex().flex_wrap().gap_2().children(buttons))
                 .child(Input::new(&self.cf_sub))
                 .when(!host.is_empty(), |d| {
-                    d.child(div().text_sm().child(format!("Dirección: https://{host}")))
+                    d.child(div().text_sm().child(format!("Address: https://{host}")))
                 })
                 .child(
                     div().flex().child(
                         Button::new("run-cf")
                             .primary()
                             .loading(self.busy)
-                            .label("Configurar todo")
+                            .label("Set up everything")
                             .on_click(cx.listener(|this, _, _, cx| this.cf_run(cx))),
                     ),
                 );
@@ -1250,9 +1244,9 @@ impl BreviKeyApp {
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(if creating {
-                            "Crea tu bóveda: elige una contraseña maestra. No se puede recuperar si la olvidas."
+                            "Create your vault: choose a master password. It can't be recovered if you forget it."
                         } else {
-                            "Escribe tu contraseña maestra para desbloquear."
+                            "Enter your master password to unlock."
                         }),
                 )
                 .child(Input::new(&self.password).mask_toggle())
@@ -1260,7 +1254,7 @@ impl BreviKeyApp {
                 .child(
                     Button::new("unlock")
                         .primary()
-                        .label(if creating { "Crear bóveda" } else { "Desbloquear" })
+                        .label(if creating { "Create vault" } else { "Unlock" })
                         .on_click(cx.listener(|this, _, window, cx| this.unlock(window, cx))),
                 )
                 .child(
@@ -1312,7 +1306,7 @@ impl BreviKeyApp {
                             .text_color(theme.muted_foreground)
                             .truncate()
                             .child(if e.description.is_empty() {
-                                "(sin descripción)".to_string()
+                                "(no description)".to_string()
                             } else {
                                 e.description.clone()
                             }),
@@ -1348,7 +1342,7 @@ impl BreviKeyApp {
                             Button::new("lock")
                                 .ghost()
                                 .small()
-                                .label("Bloquear")
+                                .label("Lock")
                                 .on_click(cx.listener(|this, _, window, cx| this.lock(window, cx))),
                         ),
                     ),
@@ -1368,7 +1362,7 @@ impl BreviKeyApp {
                                 .p_3()
                                 .text_sm()
                                 .text_color(theme.muted_foreground)
-                                .child("Sin resultados"),
+                                .child("No results"),
                         )
                     }),
             )
@@ -1386,13 +1380,13 @@ impl BreviKeyApp {
             .child(
                 Button::new("new")
                     .primary()
-                    .label("+ Nueva")
+                    .label("+ New")
                     .on_click(cx.listener(|this, _, window, cx| this.start_new(window, cx))),
             )
             .child(
                 Button::new("cloud")
                     .outline()
-                    .label("Acceso remoto (Cloudflare)")
+                    .label("Remote access (Cloudflare)")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pane = Pane::Cloud;
                         this.status = None;
@@ -1402,7 +1396,7 @@ impl BreviKeyApp {
             .child(
                 Button::new("backup")
                     .outline()
-                    .label("Respaldo en la nube")
+                    .label("Cloud backup")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pane = Pane::Backup;
                         this.status = None;
@@ -1413,7 +1407,7 @@ impl BreviKeyApp {
             .child(
                 Button::new("password")
                     .ghost()
-                    .label("Cambiar contraseña maestra")
+                    .label("Change master password")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pane = Pane::Password;
                         this.status = None;
@@ -1468,7 +1462,7 @@ impl BreviKeyApp {
                 div()
                     .v_flex()
                     .gap_1()
-                    .child(Self::field("Descripción", cx))
+                    .child(Self::field("Description", cx))
                     .child(div().child(if e.description.is_empty() {
                         "—".to_string()
                     } else {
@@ -1479,7 +1473,7 @@ impl BreviKeyApp {
                 div()
                     .v_flex()
                     .gap_1()
-                    .child(Self::field("Valor", cx))
+                    .child(Self::field("Value", cx))
                     .child(
                         div()
                             .p_3()
@@ -1499,20 +1493,20 @@ impl BreviKeyApp {
                         Button::new("reveal")
                             .outline()
                             .label(if self.revealed.is_some() {
-                                "Ocultar"
+                                "Hide"
                             } else {
-                                "Mostrar"
+                                "Show"
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_reveal(cx))),
                     )
                     .child(
                         Button::new("copy")
                             .primary()
-                            .label("Copiar")
+                            .label("Copy")
                             .on_click(cx.listener(|this, _, _, cx| this.copy(cx))),
                     )
                     .child(
-                        Button::new("edit").outline().label("Editar").on_click(
+                        Button::new("edit").outline().label("Edit").on_click(
                             cx.listener(|this, _, window, cx| this.start_edit(window, cx)),
                         ),
                     )
@@ -1520,9 +1514,9 @@ impl BreviKeyApp {
                         Button::new("delete")
                             .danger()
                             .label(if self.confirm_delete {
-                                "¿Seguro? Eliminar"
+                                "Sure? Delete"
                             } else {
-                                "Eliminar"
+                                "Delete"
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.delete(cx))),
                     ),
@@ -1532,7 +1526,7 @@ impl BreviKeyApp {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(format!(
-                        "ID {} · creado {} · actualizado {}",
+                        "ID {} · created {} · updated {}",
                         e.id,
                         e.created_at.format("%Y-%m-%d %H:%M"),
                         e.updated_at.format("%Y-%m-%d %H:%M")
@@ -1543,17 +1537,17 @@ impl BreviKeyApp {
 
     fn render_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let title = if self.pane == Pane::New {
-            "Nueva variable"
+            "New secret"
         } else {
-            "Editar variable"
+            "Edit secret"
         };
         div()
             .v_flex()
             .gap_3()
             .child(div().text_xl().font_weight(FontWeight::BOLD).child(title))
-            .child(Self::field("Nombre (único)", cx))
+            .child(Self::field("Name (unique)", cx))
             .child(Input::new(&self.f_name))
-            .child(Self::field("Descripción", cx))
+            .child(Self::field("Description", cx))
             .child(Input::new(&self.f_desc))
             .child(
                 div()
@@ -1561,9 +1555,9 @@ impl BreviKeyApp {
                     .justify_between()
                     .child(Self::field(
                         if self.pane == Pane::New {
-                            "Valor (se guarda cifrado y oculto)"
+                            "Value (stored encrypted and hidden)"
                         } else {
-                            "Nuevo valor (déjalo vacío para mantener el actual)"
+                            "New value (leave empty to keep the current one)"
                         },
                         cx,
                     ))
@@ -1588,7 +1582,7 @@ impl BreviKeyApp {
                     .child(
                         Button::new("save")
                             .primary()
-                            .label("Guardar")
+                            .label("Save")
                             .disabled(
                                 self.f_value.read(cx).value().chars().count() > MAX_VALUE_CHARS,
                             )
@@ -1597,7 +1591,7 @@ impl BreviKeyApp {
                     .child(
                         Button::new("cancel")
                             .ghost()
-                            .label("Cancelar")
+                            .label("Cancel")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.pane = if this.selected.is_some() {
                                     Pane::View
@@ -1617,12 +1611,12 @@ impl BreviKeyApp {
         div()
             .v_flex()
             .gap_3()
-            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Respaldo en la nube"))
+            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Cloud backup"))
             .child(
                 div()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("Se sube el archivo de la bóveda ya cifrado: el proveedor nunca ve tus datos en claro."),
+                    .child("The vault file is uploaded already encrypted: the provider never sees your data in plain text."),
             )
             .child(
                 div()
@@ -1647,7 +1641,7 @@ impl BreviKeyApp {
                             })),
                     ),
             )
-            .child(Self::field(if self.b_s3 { "Región (p. ej. us-east-1)" } else { "Account ID" }, cx))
+            .child(Self::field(if self.b_s3 { "Region (e.g. us-east-1)" } else { "Account ID" }, cx))
             .child(Input::new(&self.b_account))
             .child(Self::field("Bucket", cx))
             .child(Input::new(&self.b_bucket))
@@ -1655,9 +1649,9 @@ impl BreviKeyApp {
             .child(Input::new(&self.b_key))
             .child(Self::field("Secret Access Key", cx))
             .child(Input::new(&self.b_secret).mask_toggle())
-            .child(Self::field("Prefijo dentro del bucket", cx))
+            .child(Self::field("Prefix inside the bucket", cx))
             .child(Input::new(&self.b_prefix))
-            .child(Self::field("Para restaurar un respaldo hecho con otra contraseña", cx))
+            .child(Self::field("To restore a backup made with a different password", cx))
             .child(Input::new(&self.b_restore_pw).mask_toggle())
             .child(
                 div()
@@ -1666,7 +1660,7 @@ impl BreviKeyApp {
                     .child(
                         Button::new("b-save")
                             .outline()
-                            .label("Guardar configuración")
+                            .label("Save settings")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_backup_config(cx);
                             })),
@@ -1675,13 +1669,13 @@ impl BreviKeyApp {
                         Button::new("b-now")
                             .primary()
                             .loading(self.busy)
-                            .label("Respaldar ahora")
+                            .label("Back up now")
                             .on_click(cx.listener(|this, _, _, cx| this.backup_now(cx))),
                     )
                     .child(
                         Button::new("b-restore")
                             .danger()
-                            .label(if self.confirm_restore { "Confirmar restauración" } else { "Restaurar último" })
+                            .label(if self.confirm_restore { "Confirm restore" } else { "Restore latest" })
                             .on_click(cx.listener(|this, _, _, cx| this.restore_latest(cx))),
                     ),
             )
@@ -1693,10 +1687,15 @@ impl BreviKeyApp {
         div()
             .v_flex()
             .gap_3()
-            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Servidor MCP"))
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .child("MCP server"),
+            )
             .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Mientras está encendido, los agentes de otras máquinas usan tus variables con solo \
-                 agregar este MCP: no instalan nada. Sigue encendido aunque cierres la app.",
+                "While it's on, agents on other machines use your secrets just by \
+                 adding this MCP: they install nothing. It stays on even if you close the app.",
             ))
             .child(div().flex().child(self.server_button("srv", cx)))
             .child(self.connection_panel(cx))
@@ -1712,22 +1711,24 @@ impl BreviKeyApp {
                 div()
                     .text_xl()
                     .font_weight(FontWeight::BOLD)
-                    .child("Contraseña maestra"),
+                    .child("Master password"),
             )
-            .child(div().text_sm().text_color(theme.muted_foreground).child(
-                "Vuelve a cifrar la clave de la bóveda. Tus textos y tokens de agente no cambian.",
-            ))
-            .child(Self::field("Contraseña actual", cx))
+            .child(
+                div().text_sm().text_color(theme.muted_foreground).child(
+                    "Re-encrypts the vault key. Your secrets and agent tokens don't change.",
+                ),
+            )
+            .child(Self::field("Current password", cx))
             .child(Input::new(&self.pw_old).mask_toggle())
-            .child(Self::field("Nueva contraseña", cx))
+            .child(Self::field("New password", cx))
             .child(Input::new(&self.pw_new).mask_toggle())
-            .child(Self::field("Repite la nueva contraseña", cx))
+            .child(Self::field("Repeat the new password", cx))
             .child(Input::new(&self.pw_confirm).mask_toggle())
             .child(
                 div().flex().child(
                     Button::new("pw-save")
                         .primary()
-                        .label("Cambiar contraseña")
+                        .label("Change password")
                         .on_click(
                             cx.listener(|this, _, window, cx| this.change_password(window, cx)),
                         ),
@@ -1746,9 +1747,9 @@ impl BreviKeyApp {
                 .justify_center()
                 .text_color(theme.muted_foreground)
                 .child(if self.entries.is_empty() {
-                    "Tu bóveda está vacía. Pulsa «+ Nueva» para guardar tu primera variable."
+                    "Your vault is empty. Click \"+ New\" to save your first secret."
                 } else {
-                    "Selecciona un elemento de la lista."
+                    "Select an item from the list."
                 })
                 .into_any_element(),
             Pane::View => self.render_view(cx),

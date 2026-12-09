@@ -1,4 +1,4 @@
-//! Prueba el asistente de Cloudflare contra una API simulada.
+//! Tests the Cloudflare wizard against a mock API.
 
 use std::sync::{Arc, Mutex};
 
@@ -74,7 +74,7 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
         ("PUT", "/accounts/acc1/access/policies/pol1") => ok(json!({"id": "pol1"})),
         ("GET", "/user/tokens/verify") => ok(json!({"id": "tok123", "status": "active"})),
         ("GET", "/zones") => ok(
-            json!([{"id": "z1", "name": "ejemplo.com", "account": {"id": "acc1", "name": "Mi cuenta"}}]),
+            json!([{"id": "z1", "name": "example.com", "account": {"id": "acc1", "name": "My account"}}]),
         ),
         ("POST", "/accounts/acc1/r2/buckets") => ok(json!({"name": body["name"]})),
         ("GET", "/accounts/acc1/cfd_tunnel") => ok(json!([])),
@@ -107,7 +107,7 @@ async fn setup_against_mock_api() {
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
     let res = tokio::task::spawn_blocking(move || {
-        let bad = CfApi::with_base("otro", &base);
+        let bad = CfApi::with_base("other", &base);
         assert!(bad.verify().is_err());
 
         let api = CfApi::with_base("cf-test-token", &base);
@@ -116,21 +116,21 @@ async fn setup_against_mock_api() {
             zones,
             vec![Zone {
                 id: "z1".into(),
-                name: "ejemplo.com".into(),
+                name: "example.com".into(),
                 account_id: "acc1".into()
             }]
         );
         let opts = SetupOptions {
             account_id: "acc1".into(),
             zone: zones[0].clone(),
-            hostname: "keys.ejemplo.com".into(),
+            hostname: "keys.example.com".into(),
             bucket: "brevikey-backups".into(),
             local_port: 7878,
             access: true,
         };
         let mut steps = Vec::new();
         let r = api.run_setup(&opts, |m| steps.push(m.to_string())).unwrap();
-        // Segunda pasada: rota el Service Token y reutiliza la política.
+        // Second pass: rotates the Service Token and reuses the policy.
         let r2 = api.run_setup(&opts, |_| {}).unwrap();
         assert_eq!(r2.cloud.cf_access_client_id.as_deref(), Some("cid.access"));
         assert_eq!(r2.cloud.cf_access_client_secret.as_deref(), Some("rotated"));
@@ -143,7 +143,7 @@ async fn setup_against_mock_api() {
     assert!(steps.len() >= 5);
     assert_eq!(r.cloud.tunnel_id, "tun1");
     assert_eq!(r.cloud.tunnel_token, "tunnel-token");
-    assert_eq!(r.cloud.public_url(), "https://keys.ejemplo.com");
+    assert_eq!(r.cloud.public_url(), "https://keys.example.com");
     assert_eq!(r.cloud.cf_access_client_id.as_deref(), Some("cid.access"));
     match r.backup.unwrap() {
         brevikey_core::BackupConfig::CloudflareR2 {
@@ -168,7 +168,7 @@ async fn setup_against_mock_api() {
     let ingress = find("PUT", "/accounts/acc1/cfd_tunnel/tun1/configurations").unwrap();
     assert_eq!(
         ingress["config"]["ingress"][0]["hostname"],
-        "keys.ejemplo.com"
+        "keys.example.com"
     );
     assert_eq!(
         ingress["config"]["ingress"][1]["service"],
@@ -180,7 +180,7 @@ async fn setup_against_mock_api() {
     let pol = find("POST", "/accounts/acc1/access/policies").unwrap();
     assert_eq!(pol["include"][0]["service_token"]["token_id"], "st1");
     let app = find("POST", "/accounts/acc1/access/apps").unwrap();
-    assert_eq!(app["domain"], "keys.ejemplo.com");
+    assert_eq!(app["domain"], "keys.example.com");
     assert_eq!(app["policies"][0]["id"], "pol1");
     let count = |m: &str, p: &str| log.iter().filter(|(mm, pp, _)| mm == m && pp == p).count();
     assert_eq!(count("POST", "/accounts/acc1/access/service_tokens"), 1);

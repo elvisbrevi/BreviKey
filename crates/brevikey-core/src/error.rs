@@ -2,25 +2,25 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum Error {
-    #[error("la bóveda no existe en {0}; ejecuta `brevikey init`")]
+    #[error("no vault at {0}; run `brevikey init`")]
     VaultNotFound(String),
-    #[error("ya existe una bóveda en {0}")]
+    #[error("a vault already exists at {0}")]
     VaultExists(String),
-    #[error("contraseña incorrecta o bóveda dañada")]
+    #[error("wrong password or damaged vault")]
     BadPassword,
-    #[error("la bóveda fue reemplazada por otra (p. ej. al restaurar un respaldo); vuelve a desbloquearla")]
+    #[error("the vault was replaced by another one (e.g. by restoring a backup); unlock it again")]
     VaultReplaced,
-    #[error("no existe un secreto con nombre o id '{0}'")]
+    #[error("no secret with name or id '{0}'")]
     NotFound(String),
-    #[error("ya existe un secreto llamado '{0}'")]
+    #[error("a secret named '{0}' already exists")]
     DuplicateName(String),
-    #[error("ya existe un token llamado '{0}'")]
+    #[error("a token named '{0}' already exists")]
     DuplicateToken(String),
-    #[error("dato inválido: {0}")]
+    #[error("invalid input: {0}")]
     Invalid(String),
-    #[error("formato de bóveda no soportado: {0}")]
+    #[error("unsupported vault format: {0}")]
     Format(String),
-    #[error("respaldo: {0}")]
+    #[error("backup: {0}")]
     Backup(String),
     #[error("Cloudflare: {0}")]
     Cloud(String),
@@ -30,7 +30,7 @@ pub enum Error {
         path: String,
         message: String,
     },
-    #[error("E/S: {0}")]
+    #[error("I/O: {0}")]
     Io(#[from] std::io::Error),
     #[error("JSON: {0}")]
     Json(#[from] serde_json::Error),

@@ -1,8 +1,8 @@
-"""Dibuja una terminal animada (tecleo + salida) como MP4, cuadro a cuadro.
+"""Draws an animated terminal (typing + output) as an MP4, frame by frame.
 
-Uso: python3 -I term.py <escena.json> <salida.mp4>
-La escena es una lista de pasos: {"type": "...", "cps": 30} teclea tras el prompt,
-{"out": ["línea", ...], "color": "#hex"} imprime, {"wait": s} espera.
+Usage: python3 -I term.py <scene.json> <out.mp4>
+A scene is a list of steps: {"type": "...", "cps": 30} types after the prompt,
+{"out": ["line", ...], "color": "#hex"} prints, {"wait": s} waits.
 """
 import json
 import subprocess

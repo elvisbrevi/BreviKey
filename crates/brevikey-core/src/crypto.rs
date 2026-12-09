@@ -1,11 +1,11 @@
-//! Primitivas criptográficas.
+//! Cryptographic primitives.
 //!
-//! * La contraseña maestra se deriva con Argon2id para obtener una clave de
-//!   envoltura (KEK).
-//! * Una clave de datos (DEK) aleatoria de 256 bits cifra el contenido de la
-//!   bóveda; la DEK se guarda cifrada con la KEK. Cambiar la contraseña solo
-//!   re-envuelve la DEK.
-//! * El cifrado simétrico es XChaCha20-Poly1305 (nonce de 192 bits aleatorio).
+//! * The master password is run through Argon2id to derive a key-encryption
+//!   key (KEK).
+//! * A random 256-bit data key (DEK) encrypts the vault contents; the DEK is
+//!   stored encrypted with the KEK. Changing the password only re-wraps the
+//!   DEK.
+//! * Symmetric encryption is XChaCha20-Poly1305 (random 192-bit nonce).
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
@@ -25,7 +25,7 @@ pub type Key = Zeroizing<[u8; 32]>;
 pub struct KdfParams {
     pub alg: String,
     pub salt: String,
-    /// Memoria en KiB.
+    /// Memory in KiB.
     pub m_cost: u32,
     pub t_cost: u32,
     pub p_cost: u32,
@@ -44,7 +44,7 @@ impl KdfParams {
         }
     }
 
-    /// Parámetros débiles, solo para pruebas.
+    /// Weak parameters, for tests only.
     #[doc(hidden)]
     pub fn new_insecure_for_tests() -> Self {
         Self {
@@ -96,7 +96,7 @@ pub fn seal(key: &Key, plaintext: &[u8], aad: &[u8]) -> Result<Sealed> {
                 aad,
             },
         )
-        .map_err(|_| Error::Format("fallo al cifrar".into()))?;
+        .map_err(|_| Error::Format("encryption failed".into()))?;
     Ok(Sealed {
         nonce: B64.encode(nonce),
         ct: B64.encode(ct),
@@ -123,9 +123,9 @@ mod tests {
     #[test]
     fn roundtrip_and_tamper() {
         let k = random_key();
-        let s = seal(&k, b"hola", b"aad").unwrap();
-        assert_eq!(&open(&k, &s, b"aad").unwrap()[..], b"hola");
-        assert!(open(&k, &s, b"otro").is_err());
+        let s = seal(&k, b"hello", b"aad").unwrap();
+        assert_eq!(&open(&k, &s, b"aad").unwrap()[..], b"hello");
+        assert!(open(&k, &s, b"other").is_err());
         assert!(open(&random_key(), &s, b"aad").is_err());
     }
 

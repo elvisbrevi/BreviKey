@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-/// Directorio de datos de BreviKey. Se puede cambiar con `BREVIKEY_HOME`.
+/// BreviKey's data directory. Override it with `BREVIKEY_HOME`.
 pub fn home_dir() -> PathBuf {
     if let Some(p) = std::env::var_os("BREVIKEY_HOME") {
         return PathBuf::from(p);

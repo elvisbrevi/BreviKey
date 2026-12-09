@@ -1,7 +1,7 @@
-name: Sitio
+name: Site
 
-# Publica la landing (site/) como Worker de solo assets cuando cambia en main.
-# Necesita los secretos CLOUDFLARE_API_TOKEN y CLOUDFLARE_ACCOUNT_ID; sin ellos se salta.
+# Deploys the landing page (site/) as an assets-only Worker when it changes on main.
+# Needs the CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID secrets; skipped without them.
 on:
   push:
     branches: [main]
@@ -19,7 +19,7 @@ jobs:
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
       - if: env.CLOUDFLARE_API_TOKEN == ''
-        run: echo "::notice::Sin CLOUDFLARE_API_TOKEN; no se publica el sitio."
+        run: echo "::notice::No CLOUDFLARE_API_TOKEN; skipping site deploy."
       - if: env.CLOUDFLARE_API_TOKEN != ''
         uses: actions/checkout@v4
       - if: env.CLOUDFLARE_API_TOKEN != ''
