@@ -124,8 +124,9 @@ enum Cmd {
         /// Acepta peticiones con cabecera Origin (clientes MCP en navegador).
         #[arg(long)]
         allow_browser_origins: bool,
-        /// No levantar Cloudflare Tunnel aunque esté configurado.
-        #[arg(long)]
+        /// No levantar ningún túnel: ni el de `brevikey setup` ni el Quick Tunnel (solo local).
+        /// También vale para `server on` con BREVIKEY_NO_TUNNEL=1.
+        #[arg(long, env = "BREVIKEY_NO_TUNNEL", value_parser = clap::builder::FalseyValueParser::new())]
         no_tunnel: bool,
         /// Minutos entre respaldos automáticos (solo si hubo cambios y hay respaldo
         /// configurado). 0 los desactiva.
@@ -575,15 +576,20 @@ fn run() -> Result<()> {
         } => {
             let mut v = open()?;
             let cloud = v.cloud_setup()?;
-            let url = url
-                .or_else(|| cloud.as_ref().map(|c| c.public_url()))
-                .unwrap_or_else(|| "http://127.0.0.1:7878".into());
             let cf = match (cf_access_id, cf_access_secret) {
                 (Some(i), Some(s)) => Some((i, s)),
                 _ => cloud.as_ref().and_then(|c| c.cf_access()),
             };
             let (info, plain) = v.create_token(&name, scope)?;
-            let conn = brevikey_core::daemon::Connection::new(&url, &plain, cf);
+            // Sin --url se usa la del servidor (encendido o configurado), como `server command`.
+            let conn = match url {
+                Some(url) => brevikey_core::daemon::Connection::new(&url, &plain, cf),
+                None => brevikey_core::daemon::connection(
+                    &plain,
+                    cloud.as_ref(),
+                    brevikey_core::daemon::running().as_ref(),
+                ),
+            };
             setup::print_connection(&conn, Some((&info, &plain)), j)?;
         }
         Cmd::Setup(args) => setup::run(args, &path, j)?,
@@ -605,24 +611,63 @@ fn run() -> Result<()> {
             if !addr.ip().is_loopback() {
                 eprintln!("Aviso: escuchando en {addr} sin TLS. Úsalo dentro de una red de confianza o detrás de Cloudflare Tunnel.");
             }
-            let (_tunnel, public_url) = match (no_tunnel, cloud) {
-                (false, Some(cloud)) => {
-                    (Some(setup::start_tunnel(&cloud)?), Some(cloud.public_url()))
-                }
-                _ => (None, None),
+            let rt = tokio::runtime::Runtime::new()?;
+            // Primero el puerto: si está ocupado no se gasta un túnel (Cloudflare los limita).
+            let listener = rt.block_on(tokio::net::TcpListener::bind(addr))?;
+            let local = brevikey_core::daemon::local_url(listener.local_addr()?);
+            let mut closed = None;
+            let (_tunnel, public_url, tunnel_error) = match (no_tunnel, cloud) {
+                (false, Some(cloud)) => (
+                    Some(setup::start_tunnel(&cloud)?),
+                    Some(cloud.public_url()),
+                    None,
+                ),
+                // Sin dominio: Quick Tunnel. Si falla, el servidor sigue disponible en local.
+                (false, None) => match setup::start_quick_tunnel(&local) {
+                    Ok((t, url, c)) => {
+                        closed = Some(c);
+                        (Some(t), Some(url), None)
+                    }
+                    Err(e) => {
+                        eprintln!("Aviso: sin túnel público ({e:#}); solo se atiende en local.");
+                        (None, None, Some(format!("{e:#}")))
+                    }
+                },
+                (true, _) => (None, None, None),
             };
+            let announced =
+                std::sync::Arc::new(std::sync::Mutex::new(brevikey_core::daemon::announce(
+                    listener.local_addr()?,
+                    &path,
+                    public_url,
+                    tunnel_error,
+                )?));
+            // Si el Quick Tunnel se cae, su URL no vuelve: se deja de anunciar.
+            if let Some(closed) = closed {
+                let announced = announced.clone();
+                std::thread::spawn(move || {
+                    if let Ok(reason) = closed.recv() {
+                        eprintln!("Aviso: el Quick Tunnel se cerró ({reason}).");
+                        let _ = announced.lock().unwrap_or_else(|p| p.into_inner()).set_tunnel(
+                            None,
+                            Some(format!(
+                                "el túnel temporal se cerró ({reason}); apaga y enciende el servidor para obtener una URL nueva"
+                            )),
+                        );
+                    }
+                });
+            }
             let state = server::AppState {
                 handler: mcp::McpHandler::new(v),
                 allow_browser_origins,
             };
-            let rt = tokio::runtime::Runtime::new()?;
             if backup_every > 0 {
                 rt.spawn(server::auto_backup(
                     state.handler.vault.clone(),
                     std::time::Duration::from_secs(backup_every * 60),
                 ));
             }
-            rt.block_on(server::serve_http(state, addr, path.clone(), public_url))?;
+            rt.block_on(server::serve_http(state, listener))?;
         }
         Cmd::Mcp => {
             let v = open()?;
@@ -725,7 +770,10 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
                 None => start_server(path, &pw)?,
             };
             let conn = daemon::connection(&token, cloud.as_ref(), Some(&info));
-            let restart = cloud.is_some() && info.public_url.is_none();
+            // Con dominio configurado, el servidor debe estar usando su URL fija.
+            let restart = cloud
+                .as_ref()
+                .is_some_and(|c| info.public_url.as_deref() != Some(c.public_url().as_str()));
             if j {
                 print_json(&json!({
                     "running": true,
@@ -741,7 +789,7 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
             println!("Servidor MCP encendido (pid {}).", info.pid);
             if restart {
                 println!(
-                    "\nAviso: se encendió antes de configurar la URL pública. Para activarla:\n  \
+                    "\nAviso: se encendió antes de configurar tu dominio. Para usar la URL fija:\n  \
                      brevikey server off && brevikey server on"
                 );
             }

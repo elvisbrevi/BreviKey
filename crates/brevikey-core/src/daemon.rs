@@ -19,13 +19,16 @@ pub struct ServerInfo {
     /// Identificador aleatorio de este proceso; `/health` lo devuelve para confirmar que el
     /// anuncio no es de un proceso que ya murió (sin exponer datos de la máquina).
     pub instance: String,
-    /// URL pública fija (la del túnel de `brevikey setup`), si la hay.
+    /// URL pública del túnel activo: la fija de `brevikey setup` o una temporal de Quick Tunnel.
     #[serde(default)]
     pub public_url: Option<String>,
+    /// Por qué no hay túnel público, si se intentó y falló o se cayó.
+    #[serde(default)]
+    pub tunnel_error: Option<String>,
 }
 
 impl ServerInfo {
-    /// URL del endpoint MCP: la pública fija si hay túnel; si no, la local.
+    /// URL del endpoint MCP: la pública si hay túnel; si no, la local.
     pub fn url(&self) -> String {
         match &self.public_url {
             Some(u) => mcp_url(u),
@@ -60,8 +63,10 @@ fn mcp_url(base: &str) -> String {
 pub struct Connection {
     pub url: String,
     pub headers: Vec<(String, String)>,
-    /// `false` si la URL solo sirve en esta máquina (no hay túnel configurado).
+    /// `false` si la URL solo sirve en esta máquina (no hay túnel activo).
     pub public: bool,
+    /// Motivo por el que el servidor encendido no tiene túnel público.
+    pub tunnel_error: Option<String>,
 }
 
 impl Connection {
@@ -75,6 +80,32 @@ impl Connection {
             url: mcp_url(base_url),
             headers,
             public: !is_local(base_url),
+            tunnel_error: None,
+        }
+    }
+
+    /// Aviso para el usuario si la URL no es fija o no sirve desde otras máquinas.
+    pub fn warning(&self) -> Option<String> {
+        if let Some(e) = &self.tunnel_error {
+            Some(format!(
+                "el servidor está encendido pero sin URL pública: {e}. Solo sirve en esta máquina."
+            ))
+        } else if !self.public {
+            Some(
+                "solo sirve en esta máquina. Enciende el servidor (botón «Servidor MCP» o \
+                 `brevikey server on`) para obtener una URL pública."
+                    .into(),
+            )
+        } else if crate::cloudflared::is_quick_url(&self.url) {
+            Some(
+                "esta URL es temporal (Quick Tunnel de Cloudflare): cambia cada vez que se \
+                 enciende el servidor y habrá que volver a agregar el MCP. Es pública: guarda el \
+                 comando como una contraseña. Para una URL fija configura tu dominio (Acceso remoto \
+                 en la app o `brevikey setup --hostname keys.tu-dominio.com`)."
+                    .into(),
+            )
+        } else {
+            None
         }
     }
 
@@ -102,8 +133,9 @@ impl Connection {
     }
 }
 
-/// Conexión fija del servidor. Usa el servidor encendido si lo hay (su URL pública solo si el
-/// túnel está activo); si está apagado, la URL de `brevikey setup` o la local.
+/// Conexión del servidor. Usa el servidor encendido si lo hay (su URL pública solo si el túnel
+/// está activo: fija con dominio, temporal sin él); si está apagado, la URL de `brevikey setup`
+/// o la local.
 pub fn connection(
     token: &str,
     cloud: Option<&crate::cloudflare::CloudSetup>,
@@ -118,8 +150,14 @@ pub fn connection(
         (None, Some(c)) => c.public_url(),
         (None, None) => format!("http://127.0.0.1:{port}"),
     };
-    let cf = cloud.and_then(|c| c.cf_access());
-    Connection::new(&base, token, cf.filter(|_| !is_local(&base)))
+    // Las cabeceras de Access solo aplican al dominio configurado.
+    let cf = cloud
+        .filter(|c| c.public_url() == base)
+        .and_then(|c| c.cf_access());
+    Connection {
+        tunnel_error: running.and_then(|i| i.tunnel_error.clone()),
+        ..Connection::new(&base, token, cf)
+    }
 }
 
 /// [`connection`] leyendo token y configuración de la bóveda y el servidor encendido.
@@ -155,6 +193,11 @@ pub fn serves(info: &ServerInfo, vault: &Path) -> bool {
     canon(&info.vault) == canon(vault)
 }
 
+/// URL local para llegar a un servidor que escucha en `addr` (0.0.0.0 → loopback).
+pub fn local_url(addr: SocketAddr) -> String {
+    format!("http://{}", local(addr))
+}
+
 /// Para consultar un servidor que escucha en 0.0.0.0 / :: se usa el loopback.
 fn local(addr: SocketAddr) -> SocketAddr {
     let mut a = addr;
@@ -179,11 +222,22 @@ impl Drop for Announcement {
     }
 }
 
+impl Announcement {
+    /// Actualiza el túnel anunciado (p. ej. si se cayó).
+    pub fn set_tunnel(&mut self, public_url: Option<String>, error: Option<String>) -> Result<()> {
+        self.0.public_url = public_url;
+        self.0.tunnel_error = error;
+        std::fs::write(info_path(), serde_json::to_vec(&self.0)?)?;
+        Ok(())
+    }
+}
+
 /// Lo llama `serve` cuando ya escucha en `addr`.
 pub fn announce(
     addr: SocketAddr,
     vault: &Path,
     public_url: Option<String>,
+    tunnel_error: Option<String>,
 ) -> Result<Announcement> {
     let info = ServerInfo {
         pid: std::process::id(),
@@ -191,6 +245,7 @@ pub fn announce(
         vault: vault.to_path_buf(),
         instance: instance_id().to_string(),
         public_url,
+        tunnel_error,
     };
     std::fs::create_dir_all(crate::paths::home_dir())?;
     std::fs::write(info_path(), serde_json::to_vec(&info)?)?;
@@ -331,6 +386,7 @@ mod tests {
             vault: "v".into(),
             instance: "x".into(),
             public_url: None,
+            tunnel_error: None,
         };
         let c = connection(&token, cloud.as_ref(), Some(&no_tunnel));
         assert!(!c.public && c.url == "http://127.0.0.1:7878/mcp");

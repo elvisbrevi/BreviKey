@@ -1027,7 +1027,14 @@ impl BreviKeyApp {
         div()
             .v_flex()
             .gap_2()
-            .child(Self::field("URL del servidor (fija)", cx))
+            .child(Self::field(
+                if brevikey_core::cloudflared::is_quick_url(&conn.url) {
+                    "URL del servidor (temporal)"
+                } else {
+                    "URL del servidor"
+                },
+                cx,
+            ))
             .child(mono(conn.url.clone()))
             .child(Self::field(
                 if conn.public {
@@ -1050,11 +1057,13 @@ impl BreviKeyApp {
                         })),
                 ),
             )
-            .when(!conn.public, |d| {
-                d.child(div().text_sm().text_color(theme.muted_foreground).child(
-                    "Sin URL pública: solo sirve en esta máquina. Para una URL fija configura el \
-                     acceso remoto con tu dominio en Cloudflare (Acceso remoto).",
-                ))
+            .when_some(conn.warning(), |d, w| {
+                d.child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("Aviso: {w}")),
+                )
             })
             .into_any_element()
     }

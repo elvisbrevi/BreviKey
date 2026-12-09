@@ -147,9 +147,60 @@ pub fn run_command(bin: &Path, tunnel_token: &str) -> Command {
     c
 }
 
+/// Quick Tunnel: expone `local_url` en una URL pública de trycloudflare.com sin cuenta ni
+/// dominio. La URL cambia cada vez que se lanza.
+pub fn quick_command(bin: &Path, local_url: &str) -> Result<Command> {
+    // Configuración vacía: con un ~/.cloudflared/config.yml de otro túnel, el Quick Tunnel falla.
+    let empty = crate::paths::home_dir().join("cloudflared-quick.yml");
+    std::fs::create_dir_all(crate::paths::home_dir())?;
+    std::fs::write(&empty, "")?;
+    let mut c = Command::new(bin);
+    c.arg("tunnel")
+        .arg("--config")
+        .arg(&empty)
+        .args(["--no-autoupdate", "--url", local_url]);
+    Ok(c)
+}
+
+/// Extrae la URL pública de una línea del registro de un Quick Tunnel.
+pub fn quick_url(line: &str) -> Option<String> {
+    let start = line.find("https://")?;
+    let url: String = line[start..]
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '/' | '.' | '-'))
+        .collect();
+    is_quick_url(&url).then_some(url)
+}
+
+/// ¿Es una URL de Quick Tunnel (cambia en cada encendido)?
+pub fn is_quick_url(url: &str) -> bool {
+    url.split("://")
+        .nth(1)
+        .and_then(|r| r.split('/').next())
+        .is_some_and(|h| h.ends_with(".trycloudflare.com"))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::verify_digest;
+    use super::*;
+
+    #[test]
+    fn quick_tunnel_url() {
+        let line = "2026-12-09T01:00:00Z INF |  https://rojo-gato-azul.trycloudflare.com                    |";
+        assert_eq!(
+            quick_url(line).as_deref(),
+            Some("https://rojo-gato-azul.trycloudflare.com")
+        );
+        assert_eq!(
+            quick_url("INF Requesting new quick Tunnel on trycloudflare.com..."),
+            None
+        );
+        assert_eq!(
+            quick_url("see https://www.cloudflare.com/website-terms/"),
+            None
+        );
+        assert!(!is_quick_url("https://keys.ejemplo.com"));
+    }
 
     #[test]
     fn digest() {
