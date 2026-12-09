@@ -1,9 +1,14 @@
 [package]
-name = "brevikey-cli"
-description = "CLI y servidor MCP de BreviKey"
+name = "brevikey"
+description = "Bóveda de variables privadas cifradas para humanos y agentes de IA: CLI y servidor MCP"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["secrets", "vault", "mcp", "encryption", "cli"]
+categories = ["command-line-utilities", "cryptography"]
 
 [[bin]]
 name = "brevikey"
