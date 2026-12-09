@@ -52,8 +52,8 @@ jobs:
           else
             tar czf "$dir.tar.gz" "$dir"; f="$dir.tar.gz"
           fi
-          shasum -a 256 "$f" > "$f.sha256"
-          echo "FILES=$f $f.sha256" >> "$GITHUB_ENV"
+          # Sin .sha256 propio: GitHub publica el SHA-256 de cada archivo de la release.
+          echo "FILES=$f" >> "$GITHUB_ENV"
       - name: Subir a la release
         shell: bash
         env:
