@@ -77,8 +77,6 @@ def main():
                 lines[-1] = (kind, text + ch, color)
                 emit(per)
             emit(6)
-            lines.append(("out", "", None))
-            lines.pop()
         elif "out" in s:
             for text in s["out"]:
                 lines.append(("out", text, s.get("color")))

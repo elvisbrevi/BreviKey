@@ -13,12 +13,12 @@ or **AWS S3**.
 
 | Light mode | Dark mode |
 |---|---|
-| ![Detail](gui-detalle.png) | ![Dark mode](gui-oscuro.png) |
+| ![Detail](gui-detail.png) | ![Dark mode](gui-dark.png) |
 
 The app follows your system theme (light or dark). The button next to "Lock" cycles between
 system, light and dark, and remembers your choice.
 
-![Backup](gui-respaldo.png)
+![Backup](gui-backup.png)
 
 ## In 3 steps
 
@@ -81,7 +81,7 @@ automatically when you create the vault.
 
 | Wizard | Connecting an agent |
 |---|---|
-| ![Wizard](gui-asistente.png) | ![Connection](gui-conexion.png) |
+| ![Remote access](gui-remote-access.png) | ![MCP server](gui-mcp-server.png) |
 
 For agents or scripts: `brevikey setup --cf-token … --hostname keys.your-domain.com --agent laptop`.
 Use `--no-access` to skip Cloudflare Access, or `--local-only` to create only the vault.
