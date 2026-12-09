@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BreviKey — Tus secretos, para tus agentes de IA</title>
+<meta name="description" content="Bóveda cifrada en tu servidor. Tus agentes de IA la usan desde cualquier máquina agregando un MCP: nada que instalar.">
+<meta property="og:title" content="BreviKey — Tus secretos, para tus agentes de IA">
+<meta property="og:description" content="Bóveda cifrada en tu servidor. Tus agentes la usan desde cualquier máquina con un solo comando.">
+<meta property="og:image" content="https://brevikey.elvisbrevi.cl/poster.jpg">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔐</text></svg>">
+<style>
+  :root {
+    --bg: #ffffff; --fg: #0e0d1a; --muted: #5d5b72; --card: #f4f3fb; --line: #e4e2f1;
+    --accent: #6b5cff; --accent-2: #19b6c9; --code: #0e0d1a; --code-fg: #e9e7ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #07070f; --fg: #eeedf8; --muted: #a09eb8; --card: #12111f; --line: #24223a; --code: #0d0c18; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; background: var(--bg); color: var(--fg); }
+  a { color: inherit; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 24px; }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 20px 0; }
+  .logo { font-weight: 800; font-size: 20px; text-decoration: none; letter-spacing: -0.02em; }
+  nav a { margin-left: 22px; color: var(--muted); text-decoration: none; font-size: 15px; }
+  nav a:hover { color: var(--fg); }
+  .hero { text-align: center; padding: 56px 0 28px;
+    background: radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%); }
+  .tag { display: inline-block; padding: 4px 12px; border: 1px solid var(--line); border-radius: 999px; font-size: 13px; color: var(--muted); }
+  h1 { font-size: clamp(38px, 6vw, 66px); line-height: 1.05; letter-spacing: -0.035em; margin: 18px 0 14px; }
+  h1 span { background: linear-gradient(90deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .lead { font-size: 20px; color: var(--muted); max-width: 640px; margin: 0 auto 28px; }
+  .cta { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; }
+  .btn { padding: 12px 20px; border-radius: 10px; text-decoration: none; font-weight: 600; border: 1px solid var(--line); }
+  .btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  .video { margin: 40px auto 0; max-width: 960px; border-radius: 16px; overflow: hidden; border: 1px solid var(--line);
+    box-shadow: 0 30px 80px -20px color-mix(in srgb, var(--accent) 45%, transparent); background: #000; }
+  .video video { display: block; width: 100%; height: auto; }
+  section { padding: 64px 0; }
+  h2 { font-size: 32px; letter-spacing: -0.02em; margin: 0 0 8px; }
+  .sub { color: var(--muted); margin: 0 0 28px; }
+  .steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 18px; }
+  .step { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 20px; }
+  .step h3 { margin: 0 0 10px; font-size: 17px; }
+  .num { display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 50%; background: var(--accent); color: #fff; font-size: 14px; margin-right: 8px; }
+  pre { position: relative; margin: 0; background: var(--code); color: var(--code-fg); border-radius: 10px; padding: 14px 16px;
+    font: 14px/1.6 ui-monospace, "SF Mono", Menlo, Consolas, monospace; overflow-x: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+  pre:has(.copy) { padding-top: 40px; }
+  pre .c { color: #8b88a8; }
+  .copy { position: absolute; top: 8px; right: 8px; font: 12px system-ui; padding: 4px 8px; border-radius: 6px; border: 1px solid #ffffff2a;
+    background: #ffffff14; color: var(--code-fg); cursor: pointer; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
+  .feat { padding: 20px; border: 1px solid var(--line); border-radius: 14px; }
+  .feat b { display: block; margin-bottom: 6px; }
+  .feat p { margin: 0; color: var(--muted); font-size: 15px; }
+  .shots { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; }
+  .shots img { width: 100%; border-radius: 12px; border: 1px solid var(--line); }
+  @media (max-width: 720px) { .shots { grid-template-columns: 1fr; } nav a:not(.gh) { display: none; } }
+  footer { border-top: 1px solid var(--line); padding: 28px 0 40px; color: var(--muted); font-size: 14px; display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="logo" href="/">🔐 BreviKey</a>
+    <nav>
+      <a href="#como">Cómo funciona</a>
+      <a href="#por-que">Por qué</a>
+      <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIA.md">Guía</a>
+      <a class="gh" href="https://github.com/elvisbrevi/BreviKey">GitHub</a>
+    </nav>
+  </header>
+</div>
+
+<div class="hero">
+  <div class="wrap">
+    <span class="tag">Código abierto · Rust · MCP</span>
+    <h1>Tus secretos,<br><span>para tus agentes de IA</span></h1>
+    <p class="lead">Una bóveda cifrada en tu servidor. Tus agentes la usan desde cualquier máquina con un solo comando, sin instalar nada.</p>
+    <div class="cta">
+      <a class="btn primary" href="#como">Empezar</a>
+      <a class="btn" href="https://github.com/elvisbrevi/BreviKey/releases">Descargar la app</a>
+    </div>
+    <div class="video">
+      <video id="trailer" src="/trailer.mp4" poster="/poster.jpg" controls muted loop playsinline preload="none" aria-label="Trailer de BreviKey"></video>
+    </div>
+  </div>
+</div>
+
+<div class="wrap">
+  <section id="como">
+    <h2>Funciona en 30 segundos</h2>
+    <p class="sub">Instalas en un servidor. En las demás máquinas solo agregas un MCP.</p>
+    <div class="steps">
+      <div class="step">
+        <h3><span class="num">1</span>En el servidor</h3>
+<pre><button class="copy">Copiar</button>cargo install --locked brevikey
+brevikey init
+brevikey server on</pre>
+      </div>
+      <div class="step">
+        <h3><span class="num">2</span>En cada máquina remota</h3>
+<pre><span class="c"># pega el comando que te dio server on</span>
+claude mcp add --transport http brevikey \
+  https://…/mcp --header "Authorization: Bearer bk_…"</pre>
+      </div>
+      <div class="step">
+        <h3><span class="num">3</span>Pide sin pegar claves</h3>
+<pre><span class="c">&gt; Despliega con la clave de Stripe</span>
+● brevikey - get_secret("STRIPE_SECRET_KEY")
+● Listo. Nunca pasó por el chat.</pre>
+      </div>
+    </div>
+  </section>
+
+  <section id="por-que">
+    <h2>Por qué BreviKey</h2>
+    <p class="sub">Hecho para que los agentes usen tus credenciales sin que las repartas por todos lados.</p>
+    <div class="grid">
+      <div class="feat"><b>Cero instalación en los remotos</b><p>Claude Code, Cursor, Claude Desktop o cualquier cliente MCP por HTTP.</p></div>
+      <div class="feat"><b>Cifrado de verdad</b><p>Argon2id y XChaCha20-Poly1305 en un solo archivo. Los respaldos suben ya cifrados.</p></div>
+      <div class="feat"><b>Cualquier dato privado</b><p>Claves, tokens, usuarios, IDs. Cada uno con una descripción para que el agente elija bien.</p></div>
+      <div class="feat"><b>URL fija con tu dominio</b><p>O temporal sin configurar nada, con Cloudflare Quick Tunnel.</p></div>
+      <div class="feat"><b>CLI y app de escritorio</b><p>Enciende el servidor y copia el comando desde ambas. Modo claro y oscuro.</p></div>
+      <div class="feat"><b>Respaldos automáticos</b><p>En Cloudflare R2 o AWS S3, solo cuando la bóveda cambia.</p></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>La app de escritorio</h2>
+    <p class="sub">Linux, macOS y Windows. Sigue el tema de tu sistema.</p>
+    <div class="shots">
+      <img src="/gui-detalle.png" alt="BreviKey en modo claro" loading="lazy">
+      <img src="/gui-oscuro.png" alt="BreviKey en modo oscuro" loading="lazy">
+    </div>
+  </section>
+
+  <section>
+    <h2>¿URL fija? Agrega tu dominio una vez</h2>
+    <p class="sub">Sin dominio la URL cambia en cada encendido. Con un dominio en Cloudflare es fija y queda protegida con Cloudflare Access.</p>
+<pre><button class="copy">Copiar</button>brevikey setup --hostname keys.tu-dominio.com</pre>
+  </section>
+
+  <footer>
+    <span>BreviKey · MIT · por <a href="https://github.com/elvisbrevi">Elvis Brevi</a></span>
+    <span><a href="https://crates.io/crates/brevikey">crates.io</a> · <a href="https://github.com/elvisbrevi/BreviKey">GitHub</a> · <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIA.md">Guía</a></span>
+  </footer>
+</div>
+
+<script>
+  // Autoplay solo si no se pidió ahorrar datos ni menos movimiento.
+  const v = document.getElementById("trailer");
+  const save = navigator.connection && navigator.connection.saveData;
+  if (!save && !matchMedia("(prefers-reduced-motion: reduce)").matches) v.play().catch(() => {});
+  for (const b of document.querySelectorAll(".copy")) {
+    b.addEventListener("click", async () => {
+      const text = b.parentElement.innerText.replace(/^Copiar\n?/, "").replace(/^¡Copiado!\n?/, "");
+      try {
+        await navigator.clipboard.writeText(text.trim());
+        b.textContent = "¡Copiado!";
+      } catch {
+        getSelection().selectAllChildren(b.parentElement);
+        b.textContent = "Ctrl+C";
+      }
+      setTimeout(() => (b.textContent = "Copiar"), 1500);
+    });
+  }
+</script>
+</body>
+</html>

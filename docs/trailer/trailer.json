@@ -1,0 +1,401 @@
+{
+ "size": "1920x1080",
+ "fps": 30,
+ "font": "DejaVu Sans",
+ "background": {
+  "aurora": [
+   "#0b0a1f",
+   "#221a57",
+   "#0a2a3d",
+   "#2a1150"
+  ]
+ },
+ "frame": {
+  "style": "window",
+  "titlebar": "macos",
+  "padding": 0.09,
+  "border": "#ffffff@0.10"
+ },
+ "clips": [
+  {
+   "id": "hook",
+   "source": "gui.mp4",
+   "from": 37.3,
+   "to": 40.75,
+   "volume": 0,
+   "zoom": [
+    {
+     "at": 0,
+     "scale": 1.08,
+     "center": [
+      0.55,
+      0.45
+     ],
+     "over": 3.4,
+     "ease": "linear"
+    }
+   ],
+   "frame": {
+    "style": "window",
+    "titlebar": "macos",
+    "padding": 0.2,
+    "border": "#ffffff@0.10"
+   }
+  },
+  {
+   "id": "name",
+   "color": "#07070f",
+   "length": 2.6,
+   "transition": {
+    "type": "fadeblack",
+    "length": 0.3
+   }
+  },
+  {
+   "id": "server",
+   "source": "term_server.mp4",
+   "from": 0,
+   "to": 7.7,
+   "speed": 2.2,
+   "volume": 0,
+   "transition": {
+    "type": "zoomin",
+    "length": 0.3
+   }
+  },
+  {
+   "id": "reveal",
+   "source": "gui.mp4",
+   "from": 6.8,
+   "to": 11.6,
+   "speed": 1.8,
+   "volume": 0,
+   "zoom": [
+    {
+     "at": 0,
+     "scale": 1.12,
+     "center": [
+      0.55,
+      0.45
+     ],
+     "over": 1.0
+    }
+   ],
+   "transition": {
+    "type": "slideleft",
+    "length": 0.3
+   }
+  },
+  {
+   "id": "new",
+   "source": "gui.mp4",
+   "from": 13.3,
+   "to": 17.4,
+   "speed": 1.6,
+   "volume": 0,
+   "zoom": [
+    {
+     "at": 0,
+     "scale": 1.12,
+     "center": [
+      0.6,
+      0.4
+     ],
+     "over": 0.8
+    }
+   ]
+  },
+  {
+   "id": "dark",
+   "source": "gui.mp4",
+   "from": 18.4,
+   "to": 21.4,
+   "volume": 0,
+   "transition": {
+    "type": "fade",
+    "length": 0.25
+   }
+  },
+  {
+   "id": "panel",
+   "source": "gui.mp4",
+   "from": 21.7,
+   "to": 24.4,
+   "speed": 1.5,
+   "volume": 0,
+   "transition": {
+    "type": "slideleft",
+    "length": 0.3
+   }
+  },
+  {
+   "id": "panel2",
+   "source": "gui.mp4",
+   "from": 37.4,
+   "to": 40.6,
+   "volume": 0,
+   "transition": {
+    "type": "fade",
+    "length": 0.2
+   },
+   "zoom": [
+    {
+     "at": 0.3,
+     "scale": 1.45,
+     "center": [
+      0.62,
+      0.36
+     ],
+     "over": 0.8
+    }
+   ]
+  },
+  {
+   "id": "remote",
+   "source": "term_remote.mp4",
+   "from": 0,
+   "to": 12.5,
+   "speed": 2.4,
+   "volume": 0,
+   "transition": {
+    "type": "zoomin",
+    "length": 0.3
+   }
+  },
+  {
+   "id": "outro",
+   "color": "#07070f",
+   "length": 3.8,
+   "transition": {
+    "type": "fadeblack",
+    "length": 0.3
+   }
+  }
+ ],
+ "text": [
+  {
+   "text": "Tus secretos, para tus agentes",
+   "preset": "title",
+   "animate": "focus",
+   "from": 0,
+   "to": "hook.end-0.1",
+   "size": 64,
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   },
+   "position": "bottom"
+  },
+  {
+   "text": "PRESENTAMOS",
+   "preset": "kicker",
+   "animate": "typewriter",
+   "from": "name.start+0.1",
+   "to": "name.end",
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   }
+  },
+  {
+   "text": "BreviKey",
+   "preset": "hero",
+   "animate": "pop",
+   "from": "name.start+0.6",
+   "to": "name.end",
+   "sfx": "boom",
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   }
+  },
+  {
+   "text": "Instala y enciende",
+   "preset": "lower-third",
+   "animate": "slide-left",
+   "accent": "#7c6cff",
+   "from": "server.start+0.3",
+   "to": "server.end-0.2"
+  },
+  {
+   "text": "Cifradas y ocultas",
+   "preset": "title",
+   "animate": "pop",
+   "position": "bar-top",
+   "from": "reveal.start+0.3",
+   "to": "reveal.end-0.1",
+   "sfx": "pop",
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   },
+   "size": 56
+  },
+  {
+   "text": "Cualquier dato privado",
+   "preset": "lower-third",
+   "animate": "slide-left",
+   "accent": "#7c6cff",
+   "from": "new.start+0.1",
+   "to": "new.end-0.1"
+  },
+  {
+   "text": "Claro u oscuro",
+   "preset": "title",
+   "animate": "focus",
+   "position": "bar-top",
+   "from": "dark.start+0.2",
+   "to": "dark.end-0.1",
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   },
+   "size": 56
+  },
+  {
+   "text": "Una URL. Un comando.",
+   "preset": "lower-third",
+   "animate": "slide-left",
+   "accent": "#7c6cff",
+   "from": "panel.start+0.2",
+   "to": "panel2.end-0.1"
+  },
+  {
+   "text": "El agente remoto no instala nada",
+   "preset": "title",
+   "animate": "pop",
+   "position": "bar-top",
+   "from": "remote.start+0.4",
+   "to": "remote.end-0.2",
+   "sfx": "pop",
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   },
+   "size": 56
+  },
+  {
+   "text": "BreviKey",
+   "preset": "title",
+   "animate": "glitch",
+   "from": "outro.start+0.2",
+   "to": "end",
+   "size": 120,
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   }
+  },
+  {
+   "text": "cargo install brevikey",
+   "preset": "subtitle",
+   "animate": "slide-up",
+   "from": "outro.start+0.7",
+   "to": "end",
+   "color": "#b9b2ff",
+   "stroke": {
+    "color": "#000000",
+    "width": 4
+   },
+   "shadow": {
+    "color": "#000000@0.7",
+    "blur": 14
+   }
+  }
+ ],
+ "bars": [
+  {
+   "from": "server.start",
+   "to": "remote.end",
+   "position": "top",
+   "height": 112,
+   "color": "#000000"
+  },
+  {
+   "from": "server.start",
+   "to": "remote.end",
+   "position": "bottom",
+   "height": 112,
+   "color": "#000000"
+  }
+ ],
+ "effects": [
+  {
+   "type": "glitch",
+   "from": "server.start-0.15",
+   "length": 0.2
+  },
+  {
+   "type": "flash",
+   "from": "outro.start+0.2",
+   "length": 0.3,
+   "sfx": "boom"
+  },
+  {
+   "type": "vignette",
+   "from": 0,
+   "to": "end",
+   "strength": 0.5
+  }
+ ],
+ "audio": [
+  {
+   "sfx": "hit",
+   "at": 0
+  },
+  {
+   "sfx": "riser",
+   "at": "name.start-0.9",
+   "length": 1.5
+  },
+  {
+   "sfx": "whoosh",
+   "at": "server.start-0.2"
+  },
+  {
+   "sfx": "whoosh",
+   "at": "reveal.start-0.2"
+  },
+  {
+   "sfx": "whoosh",
+   "at": "panel.start-0.2"
+  },
+  {
+   "sfx": "whoosh",
+   "at": "remote.start-0.2"
+  },
+  {
+   "sfx": "riser",
+   "at": "outro.start-1.2",
+   "length": 1.2
+  }
+ ]
+}
