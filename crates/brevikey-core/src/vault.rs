@@ -117,6 +117,20 @@ fn hash_token(token: &str) -> String {
     d.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Largo máximo de un valor guardado. No hay mínimo: un valor puede ser cualquier dato
+/// (una clave, un usuario, un ID…) y puede quedar vacío. Se valida al escribir; los valores
+/// más largos guardados antes del límite (o en respaldos viejos) se conservan tal cual.
+pub const MAX_VALUE_CHARS: usize = 200;
+
+fn validate_value(value: &str) -> Result<()> {
+    if value.chars().count() > MAX_VALUE_CHARS {
+        return Err(Error::Invalid(format!(
+            "el valor supera {MAX_VALUE_CHARS} caracteres"
+        )));
+    }
+    Ok(())
+}
+
 fn validate_name(name: &str) -> Result<String> {
     let n = name.trim();
     if n.is_empty() {
@@ -307,6 +321,7 @@ impl Vault {
 
     pub fn add(&mut self, new: NewEntry) -> Result<Entry> {
         let name = validate_name(&new.name)?;
+        validate_value(&new.value)?;
         self.mutate(|d| {
             if d.entries.iter().any(|e| e.name.eq_ignore_ascii_case(&name)) {
                 return Err(Error::DuplicateName(name.clone()));
@@ -327,6 +342,9 @@ impl Vault {
 
     pub fn update(&mut self, key: &str, upd: EntryUpdate) -> Result<Entry> {
         let new_name = upd.name.as_deref().map(validate_name).transpose()?;
+        if let Some(v) = &upd.value {
+            validate_value(v)?;
+        }
         self.mutate(|d| {
             let i = find_index(d, key)?;
             if let Some(n) = &new_name {
@@ -568,6 +586,20 @@ mod tests {
             )
             .unwrap();
         assert_eq!(u.description, "nueva");
+        // Sin mínimo y con máximo de 200 caracteres (contados como caracteres, no bytes).
+        v.add(ne("VACIO", "", "")).unwrap();
+        v.add(ne("LARGO", "", &"ñ".repeat(MAX_VALUE_CHARS)))
+            .unwrap();
+        assert!(v
+            .add(ne("DEMASIADO", "", &"a".repeat(MAX_VALUE_CHARS + 1)))
+            .is_err());
+        let largo = EntryUpdate {
+            value: Some("a".repeat(MAX_VALUE_CHARS + 1)),
+            ..Default::default()
+        };
+        assert!(v.update("API_KEY", largo).is_err());
+        v.remove("VACIO").unwrap();
+        v.remove("LARGO").unwrap();
         assert_eq!(v.search("NUEV").unwrap().len(), 1);
         v.remove("API_KEY").unwrap();
         assert!(v.list().unwrap().is_empty());

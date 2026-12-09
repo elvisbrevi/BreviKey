@@ -28,8 +28,8 @@ y una **descripción** de lo que es. Hay dos formas de usarlo:
 |-----------------|----------------------------------------------------|-------------------------------|
 | `list_secrets`  | `query?`                                           | Sin valores                   |
 | `get_secret`    | `name` (nombre o id)                               | Devuelve `value`              |
-| `add_secret`    | `name`, `value`, `description?`                    | Requiere token de escritura   |
-| `update_secret` | `name`, `new_name?`, `description?`, `value?`      | Requiere token de escritura   |
+| `add_secret`    | `name`, `value` (≤ 200 caracteres), `description?` | Requiere token de escritura   |
+| `update_secret` | `name`, `new_name?`, `description?`, `value?` (≤ 200) | Requiere token de escritura |
 | `delete_secret` | `name`                                             | Requiere token de escritura   |
 
 Copiar al portapapeles no existe por MCP (el portapapeles sería el del servidor); usa el valor directamente.

@@ -44,10 +44,10 @@ enum Cmd {
         /// Descripción de lo que es.
         #[arg(short, long, default_value = "")]
         description: String,
-        /// Valor a cifrar (si no se da, se lee de stdin o se pide oculto).
+        /// Valor a cifrar, hasta 200 caracteres (si no se da, se lee de stdin o se pide oculto).
         #[arg(short, long)]
         value: Option<String>,
-        /// Lee el valor completo desde stdin (admite varias líneas).
+        /// Lee el valor completo desde stdin (hasta 200 caracteres).
         #[arg(long, conflicts_with = "value")]
         stdin: bool,
     },

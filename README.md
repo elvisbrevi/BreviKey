@@ -1,7 +1,8 @@
 # BreviKey
 
-Guarda cualquier texto cifrado (claves de API, contraseñas, tokens, notas, configuración) junto
-con una descripción de lo que es. Pensado para dos tipos de usuario:
+Guarda variables privadas cifradas (claves de API, contraseñas, tokens, usuarios, IDs…) junto
+con una descripción de lo que son. Cada valor admite hasta 200 caracteres, sin mínimo, y se
+trata siempre como secreto: va cifrado y oculto hasta que lo pides. Pensado para dos tipos de usuario:
 
 - **Agentes de IA**: CLI con salida JSON, servidor **MCP** y una **skill** lista para usar.
 - **Humanos**: aplicación de escritorio hecha con **gpui**.
@@ -10,9 +11,14 @@ Se instala en **una sola máquina**, que actúa como servidor. Los agentes de ot
 conectan por MCP con un token, sin instalar nada. Los respaldos van a **Cloudflare R2**
 o **AWS S3**.
 
-| Detalle | Respaldo |
+| Modo claro | Modo oscuro |
 |---|---|
-| ![Detalle](docs/gui-detalle.png) | ![Respaldo](docs/gui-respaldo.png) |
+| ![Detalle](docs/gui-detalle.png) | ![Modo oscuro](docs/gui-oscuro.png) |
+
+La aplicación sigue el tema del sistema (claro u oscuro). El botón junto a «Bloquear» alterna
+entre sistema, claro y oscuro, y recuerda la elección.
+
+![Respaldo](docs/gui-respaldo.png)
 
 ## Instalación guiada (recomendada)
 

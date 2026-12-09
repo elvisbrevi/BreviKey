@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use brevikey_core::{EntryUpdate, NewEntry, Scope, Vault};
+use brevikey_core::{vault::MAX_VALUE_CHARS, EntryUpdate, NewEntry, Scope, Vault};
 use serde_json::{json, Value};
 
 pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
@@ -60,7 +60,7 @@ fn tools(scope: Scope) -> Vec<Value> {
             "inputSchema": {"type": "object", "properties": {
                 "name": {"type": "string", "description": "Identificador único, p. ej. OPENAI_API_KEY"},
                 "description": {"type": "string", "description": "Qué es este texto y para qué sirve"},
-                "value": {"type": "string", "description": "Texto a cifrar"}
+                "value": {"type": "string", "maxLength": MAX_VALUE_CHARS, "description": format!("Texto a cifrar (hasta {MAX_VALUE_CHARS} caracteres)")}
             }, "required": ["name", "value"]}
         }));
         t.push(json!({
@@ -71,7 +71,7 @@ fn tools(scope: Scope) -> Vec<Value> {
                 "name": {"type": "string", "description": "Nombre o id actual"},
                 "new_name": {"type": "string"},
                 "description": {"type": "string"},
-                "value": {"type": "string"}
+                "value": {"type": "string", "maxLength": MAX_VALUE_CHARS}
             }, "required": ["name"]},
             "annotations": {"idempotentHint": true}
         }));
