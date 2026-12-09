@@ -88,5 +88,6 @@ marcadores de AWS S3 "próximamente" ya se quitaron al implementarlo.
 3. Prueba de punta a punta desde otra máquina.
 4. Servicio systemd para dejarlo permanente.
 5. GUI en escritorios reales.
-6. Publicar la primera versión: `git tag v0.1.0 && git push origin v0.1.0` dispara el
-   workflow de release (ya hecho: checksum de cloudflared, tests, AWS S3, releases).
+6. Publicar en crates.io: 0.1.0 se publicó a mano. Cada versión siguiente se publica al subir
+   su etiqueta (`git tag vX.Y.Z && git push origin vX.Y.Z`): el workflow de release genera los
+   binarios y publica los crates.

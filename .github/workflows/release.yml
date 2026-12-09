@@ -1,7 +1,7 @@
 name: Release
 
 # Publica binarios de `brevikey` y `brevikey-gui` (y los crates, si hay token) al subir una etiqueta v*,
-# p. ej. `git tag v0.1.0 && git push origin v0.1.0`.
+# p. ej. `git tag vX.Y.Z && git push origin vX.Y.Z` con X.Y.Z = versión de Cargo.toml.
 on:
   push:
     tags: ["v*"]
@@ -10,7 +10,20 @@ permissions:
   contents: write
 
 jobs:
+  # Antes de compilar o subir nada: la etiqueta debe coincidir con la versión del workspace.
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::La etiqueta $GITHUB_REF_NAME no coincide con la versión $version de Cargo.toml"
+            exit 1
+          fi
+
   build:
+    needs: check
     strategy:
       fail-fast: false
       matrix:
@@ -73,12 +86,7 @@ jobs:
       - name: Publicar (núcleo primero; las demás dependen de él)
         if: env.CARGO_REGISTRY_TOKEN != ''
         run: |
-          version=$(cargo metadata --no-deps --format-version 1 \
-            | jq -r '.packages[] | select(.name == "brevikey") | .version')
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::La etiqueta $GITHUB_REF_NAME no coincide con la versión $version del workspace"
-            exit 1
-          fi
+          version="${GITHUB_REF_NAME#v}"
           for c in brevikey-core brevikey brevikey-gui; do
             code=$(curl -s -o /dev/null -w '%{http_code}' -A "brevikey-release (github.com/elvisbrevi/BreviKey)" \
               "https://crates.io/api/v1/crates/$c/$version")
