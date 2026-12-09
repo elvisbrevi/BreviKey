@@ -63,6 +63,13 @@ fn server_on_status_off() {
     let on = json(brevikey(h, port, &["--json", "server", "on"]));
     assert_eq!(on["running"], true);
     assert_eq!(on["url"], format!("http://127.0.0.1:{port}/mcp"));
+    // El comando para el remoto es siempre el mismo.
+    let cmd = json(brevikey(h, port, &["--json", "server", "command"]));
+    assert_eq!(cmd["command"], on["command"]);
+    assert!(on["command"]
+        .as_str()
+        .unwrap()
+        .contains("Authorization: Bearer bk_"));
 
     // Encender de nuevo no lanza otro proceso.
     let again = json(brevikey(h, port, &["--json", "server", "on"]));

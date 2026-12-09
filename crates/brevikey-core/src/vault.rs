@@ -112,6 +112,27 @@ fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()[..12].to_string()
 }
 
+/// Nombre del token de [`Vault::server_token`].
+pub const SERVER_TOKEN_NAME: &str = "servidor";
+
+fn new_token(name: &str, scope: Scope) -> Result<(TokenRecord, String)> {
+    let name = validate_name(name)?;
+    let mut raw = [0u8; 32];
+    OsRng.fill_bytes(&mut raw);
+    let plain = format!(
+        "{TOKEN_PREFIX}{}",
+        base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, raw)
+    );
+    let rec = TokenRecord {
+        id: new_id(),
+        name,
+        scope,
+        hash: hash_token(&plain),
+        created_at: Utc::now(),
+    };
+    Ok((rec, plain))
+}
+
 fn hash_token(token: &str) -> String {
     let d = Sha256::digest(token.as_bytes());
     d.iter().map(|b| format!("{b:02x}")).collect()
@@ -384,20 +405,7 @@ impl Vault {
     /// Crea un token. Devuelve la información y el token en claro (solo se
     /// muestra una vez).
     pub fn create_token(&mut self, name: &str, scope: Scope) -> Result<(TokenInfo, String)> {
-        let name = validate_name(name)?;
-        let mut raw = [0u8; 32];
-        OsRng.fill_bytes(&mut raw);
-        let plain = format!(
-            "{TOKEN_PREFIX}{}",
-            base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, raw)
-        );
-        let rec = TokenRecord {
-            id: new_id(),
-            name,
-            scope,
-            hash: hash_token(&plain),
-            created_at: Utc::now(),
-        };
+        let (rec, plain) = new_token(name, scope)?;
         let info = TokenInfo::from(&rec);
         self.mutate(|d| {
             if d.tokens.iter().any(|t| t.name == rec.name) {
@@ -407,6 +415,31 @@ impl Vault {
             Ok(())
         })?;
         Ok((info, plain))
+    }
+
+    /// Token con el que se conectan los agentes al servidor (lectura y escritura). Es siempre
+    /// el mismo, así el comando de conexión no cambia; si se revoca, se crea otro.
+    pub fn server_token(&mut self) -> Result<String> {
+        let valid = |d: &VaultData| {
+            d.server_token
+                .clone()
+                .filter(|p| d.tokens.iter().any(|t| t.hash == hash_token(p)))
+        };
+        if let Some(p) = self.read(valid)? {
+            return Ok(p);
+        }
+        let (rec, plain) = new_token(SERVER_TOKEN_NAME, Scope::ReadWrite)?;
+        self.mutate(|d| {
+            if let Some(p) = valid(d) {
+                return Ok(p);
+            }
+            if d.tokens.iter().any(|t| t.name == rec.name) {
+                return Err(Error::DuplicateToken(rec.name.clone()));
+            }
+            d.tokens.push(rec);
+            d.server_token = Some(plain.clone());
+            Ok(plain)
+        })
     }
 
     pub fn list_tokens(&mut self) -> Result<Vec<TokenInfo>> {
@@ -676,6 +709,18 @@ mod tests {
         assert!(v.authenticate("bk_falso").unwrap().is_none());
         v.revoke_token("laptop").unwrap();
         assert!(v.authenticate(&plain).unwrap().is_none());
+
+        // El token del servidor es estable y, si se revoca, se renueva.
+        let s1 = v.server_token().unwrap();
+        assert_eq!(v.server_token().unwrap(), s1);
+        assert_eq!(
+            v.authenticate(&s1).unwrap().unwrap().scope,
+            Scope::ReadWrite
+        );
+        v.revoke_token(SERVER_TOKEN_NAME).unwrap();
+        let s2 = v.server_token().unwrap();
+        assert_ne!(s1, s2);
+        assert!(v.authenticate(&s2).unwrap().is_some());
     }
 
     #[test]

@@ -155,8 +155,10 @@ enum ServerCmd {
     On,
     /// Lo apaga.
     Off,
-    /// Muestra si está encendido y dónde escucha.
+    /// Muestra si está encendido y su URL.
     Status,
+    /// Muestra el comando (y la configuración JSON) para agregar el MCP en otra máquina.
+    Command,
 }
 
 #[derive(Subcommand)]
@@ -586,7 +588,8 @@ fn run() -> Result<()> {
                 }),
             };
             let (info, plain) = v.create_token(&name, scope)?;
-            setup::print_connection(&info, &plain, &url, cf, j)?;
+            let conn = brevikey_core::daemon::Connection::new(&url, &plain, cf);
+            setup::print_connection(&conn, Some((&info, &plain)), j)?;
         }
         Cmd::Setup(args) => setup::run(args, &path, j)?,
         Cmd::Serve {
@@ -607,9 +610,11 @@ fn run() -> Result<()> {
             if !addr.ip().is_loopback() {
                 eprintln!("Aviso: escuchando en {addr} sin TLS. Úsalo dentro de una red de confianza o detrás de Cloudflare Tunnel.");
             }
-            let _tunnel = match (no_tunnel, cloud) {
-                (false, Some(cloud)) => Some(setup::start_tunnel(&cloud)?),
-                _ => None,
+            let (_tunnel, public_url) = match (no_tunnel, cloud) {
+                (false, Some(cloud)) => {
+                    (Some(setup::start_tunnel(&cloud)?), Some(cloud.public_url()))
+                }
+                _ => (None, None),
             };
             let state = server::AppState {
                 handler: mcp::McpHandler::new(v),
@@ -622,7 +627,7 @@ fn run() -> Result<()> {
                     std::time::Duration::from_secs(backup_every * 60),
                 ));
             }
-            rt.block_on(server::serve_http(state, addr, path.clone()))?;
+            rt.block_on(server::serve_http(state, addr, path.clone(), public_url))?;
         }
         Cmd::Mcp => {
             let v = open()?;
@@ -650,6 +655,16 @@ fn run() -> Result<()> {
 
 fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
     use brevikey_core::daemon;
+    let unlock = || -> Result<Vault> {
+        if !path.exists() {
+            bail!(
+                "no hay bóveda en {}; ejecuta `brevikey init`",
+                path.display()
+            );
+        }
+        let pw = password("Contraseña maestra: ")?;
+        Ok(Vault::unlock(path, &pw)?)
+    };
     let report = |info: Option<&daemon::ServerInfo>| {
         if j {
             print_json(&json!({
@@ -659,8 +674,11 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
             }));
         } else {
             match info {
-                Some(i) => println!("Servidor MCP encendido en {} (pid {})", i.url(), i.pid),
-                None => println!("Servidor MCP apagado"),
+                Some(i) => {
+                    println!("Servidor MCP encendido en {} (pid {})", i.url(), i.pid);
+                    println!("Comando para las máquinas remotas: `brevikey server command`");
+                }
+                None => println!("Servidor MCP apagado (enciéndelo con `brevikey server on`)"),
             }
         }
     };
@@ -670,74 +688,115 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
             daemon::stop()?;
             report(None);
         }
+        ServerCmd::Command => {
+            let mut v = unlock()?;
+            let conn = daemon::server_connection(&mut v)?;
+            setup::print_connection(&conn, None, j)?;
+            if !j && daemon::running().is_none() {
+                println!("El servidor está apagado: enciéndelo con `brevikey server on`.");
+            }
+        }
         ServerCmd::On => {
-            if let Some(info) = daemon::running() {
-                if !daemon::serves(&info, path) {
-                    bail!(
-                        "ya hay un servidor encendido para otra bóveda ({}); apágalo con `brevikey server off`",
-                        info.vault.display()
-                    );
+            let (info, conn) = match daemon::running() {
+                Some(info) if !daemon::serves(&info, path) => bail!(
+                    "ya hay un servidor encendido para otra bóveda ({}); apágalo con `brevikey server off`",
+                    info.vault.display()
+                ),
+                Some(info) => {
+                    let mut v = unlock()?;
+                    (info, daemon::server_connection(&mut v)?)
                 }
-                report(Some(&info));
-                return Ok(());
-            }
-            if !path.exists() {
-                bail!(
-                    "no hay bóveda en {}; ejecuta `brevikey init`",
-                    path.display()
+                None => {
+                    if !path.exists() {
+                        bail!("no hay bóveda en {}; ejecuta `brevikey init`", path.display());
+                    }
+                    let pw = password("Contraseña maestra: ")?;
+                    // Se abre antes de lanzar: falla rápido si la contraseña es incorrecta.
+                    let mut v = Vault::unlock(path, &pw)?;
+                    let info = start_server(path, &pw)?;
+                    (info, daemon::server_connection(&mut v)?)
+                }
+            };
+            if j {
+                print_json(&json!({
+                    "running": true,
+                    "url": conn.url,
+                    "public": conn.public,
+                    "pid": info.pid,
+                    "command": conn.claude_command(),
+                    "config": conn.config(),
+                }));
+            } else {
+                println!("Servidor MCP encendido.\n\n  URL: {}\n", conn.url);
+                println!(
+                    "{}, agrega el MCP a Claude Code con:\n\n  {}\n",
+                    if conn.public {
+                        "En cada máquina remota"
+                    } else {
+                        "En esta máquina"
+                    },
+                    conn.claude_command()
                 );
-            }
-            // `serve` comprueba la contraseña; si es incorrecta termina y se muestra su error.
-            let pw = password("Contraseña maestra: ")?;
-            std::fs::create_dir_all(paths::home_dir())?;
-            let log = std::fs::File::create(daemon::log_path())?;
-            let mut child = std::process::Command::new(std::env::current_exe()?);
-            child
-                .arg("--vault")
-                .arg(path)
-                .arg("serve")
-                .env("BREVIKEY_PASSWORD", pw.as_str())
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(log);
-            // Desligado de esta terminal: sigue encendido al cerrarla.
-            #[cfg(unix)]
-            std::os::unix::process::CommandExt::process_group(&mut child, 0);
-            #[cfg(windows)]
-            std::os::windows::process::CommandExt::creation_flags(
-                &mut child,
-                0x0000_0008 | 0x0000_0200,
-            ); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
-            let mut child = child
-                .spawn()
-                .context("no se pudo lanzar `brevikey serve`")?;
-            // El túnel puede tardar en descargar cloudflared la primera vez.
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
-            loop {
-                if let Some(info) = daemon::running() {
-                    report(Some(&info));
-                    return Ok(());
-                }
-                if std::time::Instant::now() > deadline {
-                    // No se mata: podría dejar huérfano a cloudflared. Sigue arrancando.
-                    bail!(
-                        "el servidor aún no responde tras 120 s; sigue arrancando (revisa `brevikey server status` o {})",
-                        daemon::log_path().display()
+                if !conn.public {
+                    println!(
+                        "Aviso: sin URL pública, solo sirve en esta máquina. Para una URL fija, ejecuta una vez\n\
+                         `brevikey setup --hostname keys.tu-dominio.com` (necesita un dominio en Cloudflare).\n"
                     );
                 }
-                if child.try_wait()?.is_some() {
-                    let log = std::fs::read_to_string(daemon::log_path()).unwrap_or_default();
-                    let last = log.lines().rev().find(|l| !l.trim().is_empty());
-                    bail!(
-                        "el servidor no arrancó: {}",
-                        last.unwrap_or("sin detalles (revisa serve.log)")
-                    );
-                }
-                std::thread::sleep(std::time::Duration::from_millis(300));
+                println!(
+                    "Vuelve a verlo (y la configuración JSON para otros clientes) con `brevikey server command`."
+                );
             }
         }
     }
     Ok(())
+}
+
+/// Lanza `brevikey serve` en segundo plano y espera a que responda.
+fn start_server(path: &std::path::Path, pw: &str) -> Result<brevikey_core::daemon::ServerInfo> {
+    use brevikey_core::daemon;
+    std::fs::create_dir_all(paths::home_dir())?;
+    let log = std::fs::File::create(daemon::log_path())?;
+    let mut child = std::process::Command::new(std::env::current_exe()?);
+    child
+        .arg("--vault")
+        .arg(path)
+        .arg("serve")
+        .env("BREVIKEY_PASSWORD", pw)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log);
+    // Desligado de esta terminal: sigue encendido al cerrarla.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut child, 0);
+    #[cfg(windows)]
+    std::os::windows::process::CommandExt::creation_flags(&mut child, 0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    let mut child = child
+        .spawn()
+        .context("no se pudo lanzar `brevikey serve`")?;
+    // El túnel puede tardar en descargar cloudflared la primera vez.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        if let Some(info) = daemon::running() {
+            return Ok(info);
+        }
+        if std::time::Instant::now() > deadline {
+            // No se mata: podría dejar huérfano a cloudflared. Sigue arrancando.
+            bail!(
+                "el servidor aún no responde tras 120 s; sigue arrancando (revisa `brevikey server status` o {})",
+                daemon::log_path().display()
+            );
+        }
+        if child.try_wait()?.is_some() {
+            let log = std::fs::read_to_string(daemon::log_path()).unwrap_or_default();
+            let last = log.lines().rev().find(|l| !l.trim().is_empty());
+            bail!(
+                "el servidor no arrancó: {}",
+                last.unwrap_or("sin detalles (revisa serve.log)")
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
 }
 
 fn new_password_interactive() -> Result<Zeroizing<String>> {

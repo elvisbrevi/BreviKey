@@ -197,4 +197,8 @@ pub struct VaultData {
     pub backup: Option<BackupConfig>,
     #[serde(default)]
     pub cloud: Option<crate::cloudflare::CloudSetup>,
+    /// Token del servidor en claro (cifrado con el resto de la bóveda), para poder mostrar
+    /// siempre el mismo comando de conexión.
+    #[serde(default)]
+    pub server_token: Option<String>,
 }
