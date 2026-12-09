@@ -576,15 +576,20 @@ fn run() -> Result<()> {
         } => {
             let mut v = open()?;
             let cloud = v.cloud_setup()?;
-            let url = url
-                .or_else(|| cloud.as_ref().map(|c| c.public_url()))
-                .unwrap_or_else(|| "http://127.0.0.1:7878".into());
             let cf = match (cf_access_id, cf_access_secret) {
                 (Some(i), Some(s)) => Some((i, s)),
                 _ => cloud.as_ref().and_then(|c| c.cf_access()),
             };
             let (info, plain) = v.create_token(&name, scope)?;
-            let conn = brevikey_core::daemon::Connection::new(&url, &plain, cf);
+            // Sin --url se usa la del servidor (encendido o configurado), como `server command`.
+            let conn = match url {
+                Some(url) => brevikey_core::daemon::Connection::new(&url, &plain, cf),
+                None => brevikey_core::daemon::connection(
+                    &plain,
+                    cloud.as_ref(),
+                    brevikey_core::daemon::running().as_ref(),
+                ),
+            };
             setup::print_connection(&conn, Some((&info, &plain)), j)?;
         }
         Cmd::Setup(args) => setup::run(args, &path, j)?,
@@ -606,37 +611,63 @@ fn run() -> Result<()> {
             if !addr.ip().is_loopback() {
                 eprintln!("Aviso: escuchando en {addr} sin TLS. Úsalo dentro de una red de confianza o detrás de Cloudflare Tunnel.");
             }
-            let (_tunnel, public_url) = match (no_tunnel, cloud) {
-                (false, Some(cloud)) => {
-                    (Some(setup::start_tunnel(&cloud)?), Some(cloud.public_url()))
-                }
+            let rt = tokio::runtime::Runtime::new()?;
+            // Primero el puerto: si está ocupado no se gasta un túnel (Cloudflare los limita).
+            let listener = rt.block_on(tokio::net::TcpListener::bind(addr))?;
+            let local = brevikey_core::daemon::local_url(listener.local_addr()?);
+            let mut closed = None;
+            let (_tunnel, public_url, tunnel_error) = match (no_tunnel, cloud) {
+                (false, Some(cloud)) => (
+                    Some(setup::start_tunnel(&cloud)?),
+                    Some(cloud.public_url()),
+                    None,
+                ),
                 // Sin dominio: Quick Tunnel. Si falla, el servidor sigue disponible en local.
-                (false, None) => {
-                    let local = format!("http://127.0.0.1:{port}");
-                    match setup::start_quick_tunnel(&local) {
-                        Ok((t, url)) => (Some(t), Some(url)),
-                        Err(e) => {
-                            eprintln!(
-                                "Aviso: sin túnel público ({e:#}); solo se atiende en local."
-                            );
-                            (None, None)
-                        }
+                (false, None) => match setup::start_quick_tunnel(&local) {
+                    Ok((t, url, c)) => {
+                        closed = Some(c);
+                        (Some(t), Some(url), None)
                     }
-                }
-                (true, _) => (None, None),
+                    Err(e) => {
+                        eprintln!("Aviso: sin túnel público ({e:#}); solo se atiende en local.");
+                        (None, None, Some(format!("{e:#}")))
+                    }
+                },
+                (true, _) => (None, None, None),
             };
+            let announced =
+                std::sync::Arc::new(std::sync::Mutex::new(brevikey_core::daemon::announce(
+                    listener.local_addr()?,
+                    &path,
+                    public_url,
+                    tunnel_error,
+                )?));
+            // Si el Quick Tunnel se cae, su URL no vuelve: se deja de anunciar.
+            if let Some(closed) = closed {
+                let announced = announced.clone();
+                std::thread::spawn(move || {
+                    if let Ok(reason) = closed.recv() {
+                        eprintln!("Aviso: el Quick Tunnel se cerró ({reason}).");
+                        let _ = announced.lock().unwrap_or_else(|p| p.into_inner()).set_tunnel(
+                            None,
+                            Some(format!(
+                                "el túnel temporal se cerró ({reason}); apaga y enciende el servidor para obtener una URL nueva"
+                            )),
+                        );
+                    }
+                });
+            }
             let state = server::AppState {
                 handler: mcp::McpHandler::new(v),
                 allow_browser_origins,
             };
-            let rt = tokio::runtime::Runtime::new()?;
             if backup_every > 0 {
                 rt.spawn(server::auto_backup(
                     state.handler.vault.clone(),
                     std::time::Duration::from_secs(backup_every * 60),
                 ));
             }
-            rt.block_on(server::serve_http(state, addr, path.clone(), public_url))?;
+            rt.block_on(server::serve_http(state, listener))?;
         }
         Cmd::Mcp => {
             let v = open()?;

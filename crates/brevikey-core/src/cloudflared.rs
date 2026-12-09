@@ -149,10 +149,17 @@ pub fn run_command(bin: &Path, tunnel_token: &str) -> Command {
 
 /// Quick Tunnel: expone `local_url` en una URL pública de trycloudflare.com sin cuenta ni
 /// dominio. La URL cambia cada vez que se lanza.
-pub fn quick_command(bin: &Path, local_url: &str) -> Command {
+pub fn quick_command(bin: &Path, local_url: &str) -> Result<Command> {
+    // Configuración vacía: con un ~/.cloudflared/config.yml de otro túnel, el Quick Tunnel falla.
+    let empty = crate::paths::home_dir().join("cloudflared-quick.yml");
+    std::fs::create_dir_all(crate::paths::home_dir())?;
+    std::fs::write(&empty, "")?;
     let mut c = Command::new(bin);
-    c.args(["tunnel", "--no-autoupdate", "--url", local_url]);
-    c
+    c.arg("tunnel")
+        .arg("--config")
+        .arg(&empty)
+        .args(["--no-autoupdate", "--url", local_url]);
+    Ok(c)
 }
 
 /// Extrae la URL pública de una línea del registro de un Quick Tunnel.

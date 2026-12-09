@@ -1,7 +1,6 @@
 //! Transportes MCP: HTTP ("streamable HTTP" con respuestas JSON) para agentes
 //! en otras máquinas, y stdio para agentes locales.
 
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -121,18 +120,12 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     }
 }
 
-pub async fn serve_http(
-    state: AppState,
-    addr: SocketAddr,
-    vault: std::path::PathBuf,
-    public_url: Option<String>,
-) -> anyhow::Result<()> {
-    let listener = tokio::net::TcpListener::bind(addr).await?;
+/// Atiende en `listener`, ya abierto (así el túnel se crea solo si el puerto estaba libre).
+pub async fn serve_http(state: AppState, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
     eprintln!(
         "BreviKey MCP escuchando en http://{}/mcp",
         listener.local_addr()?
     );
-    let _announced = brevikey_core::daemon::announce(listener.local_addr()?, &vault, public_url)?;
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             shutdown_signal().await;
