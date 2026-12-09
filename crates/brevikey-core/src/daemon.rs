@@ -19,13 +19,114 @@ pub struct ServerInfo {
     /// Identificador aleatorio de este proceso; `/health` lo devuelve para confirmar que el
     /// anuncio no es de un proceso que ya murió (sin exponer datos de la máquina).
     pub instance: String,
+    /// URL pública fija (la del túnel de `brevikey setup`), si la hay.
+    #[serde(default)]
+    pub public_url: Option<String>,
 }
 
 impl ServerInfo {
-    /// URL local del endpoint MCP.
+    /// URL del endpoint MCP: la pública fija si hay túnel; si no, la local.
     pub fn url(&self) -> String {
-        format!("http://{}/mcp", local(self.addr))
+        match &self.public_url {
+            Some(u) => mcp_url(u),
+            None => format!("http://{}/mcp", local(self.addr)),
+        }
     }
+}
+
+/// ¿La URL apunta a esta máquina (localhost, loopback o 0.0.0.0)?
+fn is_local(url: &str) -> bool {
+    let rest = url.split_once("://").map_or(url, |(_, r)| r);
+    let host = rest.split(['/', '?']).next().unwrap_or("");
+    let host = match host.strip_prefix('[') {
+        Some(h) => h.split(']').next().unwrap_or(""),
+        None => host.rsplit_once(':').map_or(host, |(h, _)| h),
+    };
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified())
+}
+
+fn mcp_url(base: &str) -> String {
+    format!(
+        "{}/mcp",
+        base.trim_end_matches('/').trim_end_matches("/mcp")
+    )
+}
+
+/// Lo que un agente necesita para conectarse: URL y cabeceras.
+#[derive(Clone, Debug)]
+pub struct Connection {
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    /// `false` si la URL solo sirve en esta máquina (no hay túnel configurado).
+    pub public: bool,
+}
+
+impl Connection {
+    pub fn new(base_url: &str, token: &str, cf_access: Option<(String, String)>) -> Self {
+        let mut headers = vec![("Authorization".to_string(), format!("Bearer {token}"))];
+        if let Some((id, secret)) = cf_access {
+            headers.push(("CF-Access-Client-Id".into(), id));
+            headers.push(("CF-Access-Client-Secret".into(), secret));
+        }
+        Self {
+            url: mcp_url(base_url),
+            headers,
+            public: !is_local(base_url),
+        }
+    }
+
+    /// Comando para Claude Code en la máquina remota.
+    pub fn claude_command(&self) -> String {
+        let flags: String = self
+            .headers
+            .iter()
+            .map(|(k, v)| format!(" --header \"{k}: {v}\""))
+            .collect();
+        format!(
+            "claude mcp add --transport http brevikey {}{flags}",
+            self.url
+        )
+    }
+
+    /// Configuración `mcpServers` para otros clientes (Cursor, Claude Desktop…).
+    pub fn config(&self) -> serde_json::Value {
+        let headers: serde_json::Map<String, serde_json::Value> = self
+            .headers
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone().into()))
+            .collect();
+        serde_json::json!({"mcpServers": {"brevikey": {"type": "http", "url": self.url, "headers": headers}}})
+    }
+}
+
+/// Conexión fija del servidor. Usa el servidor encendido si lo hay (su URL pública solo si el
+/// túnel está activo); si está apagado, la URL de `brevikey setup` o la local.
+pub fn connection(
+    token: &str,
+    cloud: Option<&crate::cloudflare::CloudSetup>,
+    running: Option<&ServerInfo>,
+) -> Connection {
+    let port = std::env::var("BREVIKEY_PORT").unwrap_or_else(|_| "7878".into());
+    let base = match (running, cloud) {
+        (Some(i), _) => i
+            .public_url
+            .clone()
+            .unwrap_or_else(|| format!("http://{}", local(i.addr))),
+        (None, Some(c)) => c.public_url(),
+        (None, None) => format!("http://127.0.0.1:{port}"),
+    };
+    let cf = cloud.and_then(|c| c.cf_access());
+    Connection::new(&base, token, cf.filter(|_| !is_local(&base)))
+}
+
+/// [`connection`] leyendo token y configuración de la bóveda y el servidor encendido.
+pub fn server_connection(vault: &mut crate::Vault) -> Result<Connection> {
+    let token = vault.server_token()?;
+    let cloud = vault.cloud_setup()?;
+    Ok(connection(&token, cloud.as_ref(), running().as_ref()))
 }
 
 fn info_path() -> PathBuf {
@@ -79,12 +180,17 @@ impl Drop for Announcement {
 }
 
 /// Lo llama `serve` cuando ya escucha en `addr`.
-pub fn announce(addr: SocketAddr, vault: &Path) -> Result<Announcement> {
+pub fn announce(
+    addr: SocketAddr,
+    vault: &Path,
+    public_url: Option<String>,
+) -> Result<Announcement> {
     let info = ServerInfo {
         pid: std::process::id(),
         addr,
         vault: vault.to_path_buf(),
         instance: instance_id().to_string(),
+        public_url,
     };
     std::fs::create_dir_all(crate::paths::home_dir())?;
     std::fs::write(info_path(), serde_json::to_vec(&info)?)?;
@@ -161,6 +267,79 @@ pub fn stop() -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connection_command() {
+        let c = Connection::new(
+            "https://keys.ejemplo.com",
+            "bk_x",
+            Some(("id.access".into(), "sec".into())),
+        );
+        assert!(c.public);
+        assert_eq!(
+            c.claude_command(),
+            "claude mcp add --transport http brevikey https://keys.ejemplo.com/mcp \
+             --header \"Authorization: Bearer bk_x\" --header \"CF-Access-Client-Id: id.access\" \
+             --header \"CF-Access-Client-Secret: sec\""
+        );
+        assert_eq!(
+            c.config()["mcpServers"]["brevikey"]["url"],
+            "https://keys.ejemplo.com/mcp"
+        );
+        for local in [
+            "http://127.0.0.1:7878/mcp",
+            "http://[::1]:7878",
+            "http://0.0.0.0:1",
+            "http://localhost",
+        ] {
+            assert!(!Connection::new(local, "bk_x", None).public, "{local}");
+        }
+        assert!(Connection::new("https://localhost-keys.ejemplo.com", "bk_x", None).public);
+    }
+
+    #[test]
+    fn server_connection_uses_fixed_hostname() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut v = crate::Vault::init_with_kdf(
+            &dir.path().join("v.bkv"),
+            "pw",
+            crate::crypto::KdfParams::new_insecure_for_tests(),
+        )
+        .unwrap();
+        v.set_cloud_setup(Some(crate::cloudflare::CloudSetup {
+            account_id: "a".into(),
+            zone_id: "z".into(),
+            hostname: "keys.ejemplo.com".into(),
+            tunnel_id: "t".into(),
+            tunnel_token: "tt".into(),
+            access_app_id: None,
+            service_token_id: None,
+            cf_access_client_id: Some("id.access".into()),
+            cf_access_client_secret: Some("sec".into()),
+            local_port: 7878,
+        }))
+        .unwrap();
+        let a = server_connection(&mut v).unwrap();
+        let b = server_connection(&mut v).unwrap();
+        assert!(a.public);
+        // Encendido sin túnel: muestra la URL local, no una pública que no responde.
+        let token = v.server_token().unwrap();
+        let cloud = v.cloud_setup().unwrap();
+        let no_tunnel = ServerInfo {
+            pid: 1,
+            addr: "127.0.0.1:7878".parse().unwrap(),
+            vault: "v".into(),
+            instance: "x".into(),
+            public_url: None,
+        };
+        let c = connection(&token, cloud.as_ref(), Some(&no_tunnel));
+        assert!(!c.public && c.url == "http://127.0.0.1:7878/mcp");
+        assert!(!c.claude_command().contains("CF-Access"));
+        assert_eq!(a.url, "https://keys.ejemplo.com/mcp");
+        // Mismo comando cada vez: la URL y el token no cambian.
+        assert_eq!(a.claude_command(), b.claude_command());
+        assert!(a.claude_command().contains("CF-Access-Client-Secret: sec"));
+    }
 
     #[test]
     fn local_addr() {

@@ -6,6 +6,7 @@ use std::process::Child;
 
 use anyhow::{bail, Context, Result};
 use brevikey_core::cloudflare::{self, CfApi, CloudSetup, SetupOptions, Zone};
+use brevikey_core::daemon::Connection;
 use brevikey_core::{cloudflared, BackupConfig, TokenInfo, Vault};
 use serde_json::json;
 use zeroize::Zeroizing;
@@ -227,58 +228,65 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         None => None,
     };
     let url = res.cloud.public_url();
-    let cf = res
-        .cloud
-        .cf_access_client_id
-        .clone()
-        .zip(res.cloud.cf_access_client_secret.clone());
+    let cf = res.cloud.cf_access();
     if let Some(name) = agent {
         let (info, plain) = vault.create_token(&name, brevikey_core::Scope::ReadWrite)?;
-        print_connection(&info, &plain, &url, cf, j)?;
+        print_connection(&Connection::new(&url, &plain, cf), Some((&info, &plain)), j)?;
     } else if j {
         print_json(&json!({"ok": true, "url": url}));
     }
     if !j {
-        println!("\n✅ Todo listo. Deja corriendo en esta máquina:\n\n  brevikey serve\n");
-        println!("y conecta más agentes con `brevikey connect <nombre>`. URL pública: {url}");
+        println!("\n✅ Todo listo. URL fija de este servidor: {url}/mcp");
+        println!(
+            "Enciéndelo con `brevikey server on`: te dará el comando para las máquinas remotas."
+        );
     }
     Ok(())
 }
 
-/// Imprime cómo conectar un agente por MCP.
+/// Imprime cómo conectar un agente por MCP. Con `token`, avisa que es nuevo y no se repetirá.
 pub fn print_connection(
-    info: &TokenInfo,
-    plain: &str,
-    url: &str,
-    cf: Option<(String, String)>,
+    conn: &Connection,
+    token: Option<(&TokenInfo, &str)>,
     j: bool,
 ) -> Result<()> {
-    let mcp_url = format!("{}/mcp", url.trim_end_matches('/').trim_end_matches("/mcp"));
-    let mut headers = vec![("Authorization".to_string(), format!("Bearer {plain}"))];
-    if let Some((id, secret)) = cf {
-        headers.push(("CF-Access-Client-Id".into(), id));
-        headers.push(("CF-Access-Client-Secret".into(), secret));
-    }
-    let header_map: serde_json::Map<String, serde_json::Value> =
-        headers.iter().map(|(k, v)| (k.clone(), json!(v))).collect();
-    let cfg = json!({"mcpServers": {"brevikey": {"type": "http", "url": mcp_url, "headers": header_map}}});
-    let flags: String = headers
-        .iter()
-        .map(|(k, v)| format!(" --header \"{k}: {v}\""))
-        .collect();
     if j {
-        print_json(
-            &json!({"ok": true, "token": plain, "info": info, "url": mcp_url, "config": cfg}),
-        );
-    } else {
+        let mut out = json!({
+            "ok": true,
+            "url": conn.url,
+            "public": conn.public,
+            "command": conn.claude_command(),
+            "config": conn.config(),
+        });
+        if let Some((info, plain)) = token {
+            out["token"] = json!(plain);
+            out["info"] = json!(info);
+        }
+        print_json(&out);
+        return Ok(());
+    }
+    if let Some((info, _)) = token {
         println!(
-            "\nToken '{}' ({}) creado. No se volverá a mostrar.\n",
+            "\nToken '{}' ({}) creado. No se volverá a mostrar.",
             info.name, info.scope
         );
-        println!("Claude Code (en la otra máquina):\n");
-        println!("  claude mcp add --transport http brevikey {mcp_url}{flags}\n");
-        println!("Configuración JSON genérica (Cursor, Claude Desktop, etc.):\n");
-        println!("{}\n", serde_json::to_string_pretty(&cfg)?);
+    }
+    println!(
+        "\n{}, agrega el MCP a Claude Code con:\n",
+        if conn.public {
+            "En cada máquina remota"
+        } else {
+            "En esta máquina"
+        }
+    );
+    println!("  {}\n", conn.claude_command());
+    println!("Configuración JSON genérica (Cursor, Claude Desktop, etc.):\n");
+    println!("{}\n", serde_json::to_string_pretty(&conn.config())?);
+    if !conn.public {
+        println!(
+            "Aviso: sin URL pública, solo sirve en esta máquina. Para una URL fija, ejecuta una vez\n\
+             `brevikey setup --hostname keys.tu-dominio.com` (necesita un dominio en Cloudflare).\n"
+        );
     }
     Ok(())
 }

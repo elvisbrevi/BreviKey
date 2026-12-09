@@ -20,6 +20,27 @@ entre sistema, claro y oscuro, y recuerda la elección.
 
 ![Respaldo](docs/gui-respaldo.png)
 
+## En 3 pasos
+
+En el servidor (la máquina que guarda las variables):
+
+```bash
+cargo install --locked brevikey
+brevikey setup --hostname keys.tu-dominio.com   # solo la primera vez: crea la bóveda y la URL fija
+brevikey server on                              # enciende el servidor y te da el comando
+```
+
+En cada máquina remota, pega el comando que entregó `server on` (no se instala nada más):
+
+```bash
+claude mcp add --transport http brevikey https://keys.tu-dominio.com/mcp --header "Authorization: Bearer bk_…" …
+```
+
+La URL es fija y única para ese servidor (tu subdominio) y el comando es siempre el mismo:
+vuelve a verlo cuando quieras con `brevikey server command` o, en la app de escritorio, en el
+botón **Servidor MCP** de la barra lateral (con «Copiar comando»). Si revocas el token
+`servidor`, el siguiente `server on` genera uno nuevo y el comando cambia.
+
 ## Instalación guiada (recomendada)
 
 Solo necesitas una cuenta de Cloudflare con un dominio. No hace falta tener un token de API:
@@ -40,8 +61,9 @@ brevikey setup
 4. Descarga `cloudflared` si no lo tienes (verifica su SHA-256 con el que publica GitHub).
 5. Opcionalmente crea la conexión de tu primer agente y te da el comando para pegar.
 
-Después enciende el servidor con `brevikey server on` (levanta también el túnel) y conecta más
-agentes con `brevikey connect <nombre>`; la URL y las cabeceras de Access se ponen solas.
+Después enciende el servidor con `brevikey server on` (levanta también el túnel): te muestra la
+URL y el comando para las máquinas remotas. Si prefieres un token distinto por máquina (para
+revocarlos por separado), usa `brevikey connect <nombre>`.
 
 En la app de escritorio, el mismo asistente está en **Acceso remoto (Cloudflare)**. Se abre solo
 al crear la bóveda.
@@ -124,10 +146,11 @@ En la máquina servidor (la que guarda la bóveda) se usa la GUI o el CLI, y el 
 enciende o apaga desde cualquiera de los dos (es el mismo servidor):
 
 ```bash
-brevikey server on                   # lo enciende en segundo plano (127.0.0.1:7878, /mcp)
+brevikey server on                   # lo enciende en segundo plano y muestra URL y comando
+brevikey server command              # vuelve a mostrar el comando (y el JSON para otros clientes)
 brevikey server status               # ¿está encendido?
 brevikey server off                  # lo apaga
-brevikey connect laptop --url https://keys.tudominio.com
+brevikey connect laptop              # opcional: un token propio para una máquina
 ```
 
 En la GUI es el botón **Servidor MCP encendido / apagado** de la barra lateral. Sigue encendido

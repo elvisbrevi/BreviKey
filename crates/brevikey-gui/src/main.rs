@@ -122,6 +122,7 @@ enum Pane {
     Backup,
     Password,
     Cloud,
+    Server,
 }
 
 struct BreviKeyApp {
@@ -165,12 +166,12 @@ struct BreviKeyApp {
     // Asistente de Cloudflare.
     cf_token: Entity<InputState>,
     cf_sub: Entity<InputState>,
-    cf_agent: Entity<InputState>,
     cf_zones: Vec<Zone>,
     cf_zone: Option<usize>,
     cf_log: Vec<String>,
     cloud: Option<CloudSetup>,
-    connection: Option<String>,
+    /// Conexión fija del servidor (URL + token): la misma siempre, para mostrar y copiar.
+    connection: Option<brevikey_core::daemon::Connection>,
     /// Servidor MCP en segundo plano (compartido con `brevikey server`), si está encendido.
     server: Option<brevikey_core::daemon::ServerInfo>,
     server_busy: bool,
@@ -268,12 +269,6 @@ impl BreviKeyApp {
             ),
             cf_token: input(window, cx, "Pega aquí el token de Cloudflare", true),
             cf_sub: cx.new(|cx| InputState::new(window, cx).default_value("keys")),
-            cf_agent: input(
-                window,
-                cx,
-                "Nombre del agente o máquina, p. ej. laptop",
-                false,
-            ),
             cf_zones: Vec::new(),
             cf_zone: None,
             cf_log: Vec::new(),
@@ -342,6 +337,7 @@ impl BreviKeyApp {
                     .vault
                     .as_mut()
                     .and_then(|v| v.cloud_setup().ok().flatten());
+                self.load_connection();
                 if creating {
                     // Primera vez: llevar directo al asistente de acceso remoto.
                     self.pane = Pane::Cloud;
@@ -865,6 +861,7 @@ impl BreviKeyApp {
                             this.reload_backup_form = true;
                             this.set_status(format!("Listo: {}", res.cloud.public_url()), false);
                             this.cloud = Some(res.cloud);
+                            this.load_connection();
                         }
                     }
                     Err(e) => this.set_status(e.to_string(), true),
@@ -875,35 +872,21 @@ impl BreviKeyApp {
         .detach();
     }
 
-    fn cf_connect(&mut self, cx: &mut Context<Self>) {
-        let name = self.cf_agent.read(cx).value().trim().to_string();
-        let (Some(cloud), Some(v)) = (self.cloud.clone(), self.vault.as_mut()) else {
+    /// Comando fijo para agregar el MCP en otras máquinas (se calcula una vez por sesión).
+    /// Recalcula el comando con el token actual y el servidor encendido. Se llama al
+    /// desbloquear, al cambiar el estado del servidor y en el sondeo de 5 s (así un token
+    /// revocado desde el CLI se actualiza solo); nunca desde el render.
+    fn load_connection(&mut self) {
+        let Some(v) = self.vault.as_mut() else { return };
+        let token = v.server_token();
+        let Some(token) = self.report(token) else {
             return;
         };
-        if name.is_empty() {
-            return self.set_status("Escribe un nombre para el agente", true);
+        let conn =
+            brevikey_core::daemon::connection(&token, self.cloud.as_ref(), self.server.as_ref());
+        if self.connection.as_ref().map(|c| c.claude_command()) != Some(conn.claude_command()) {
+            self.connection = Some(conn);
         }
-        let r = v.create_token(&name, brevikey_core::Scope::ReadWrite);
-        let Some((_, plain)) = self.report(r) else {
-            return cx.notify();
-        };
-        let mut cmd = format!(
-            "claude mcp add --transport http brevikey {}/mcp --header \"Authorization: Bearer {plain}\"",
-            cloud.public_url()
-        );
-        if let (Some(id), Some(secret)) =
-            (&cloud.cf_access_client_id, &cloud.cf_access_client_secret)
-        {
-            cmd.push_str(&format!(
-                " --header \"CF-Access-Client-Id: {id}\" --header \"CF-Access-Client-Secret: {secret}\""
-            ));
-        }
-        self.connection = Some(cmd);
-        self.set_status(
-            "Conexión creada. Copia el comando y ejecútalo en la otra máquina.",
-            false,
-        );
-        cx.notify();
     }
 
     fn cli_path() -> Option<PathBuf> {
@@ -931,10 +914,15 @@ impl BreviKeyApp {
         cx.spawn(async move |this, cx| {
             let info = task.await;
             let _ = this.update(cx, |this, cx| {
-                if !this.server_busy && this.server_epoch == epoch && this.server != info {
-                    this.apply_server(info);
-                    cx.notify();
+                if this.server_busy || this.server_epoch != epoch {
+                    return;
                 }
+                if this.server != info {
+                    this.apply_server(info);
+                } else {
+                    this.load_connection();
+                }
+                cx.notify();
             });
         })
         .detach();
@@ -949,6 +937,7 @@ impl BreviKeyApp {
             false,
         );
         self.server = info;
+        self.load_connection();
     }
 
     /// Enciende o apaga el servidor MCP en segundo plano. Sigue encendido aunque se cierre
@@ -1019,12 +1008,67 @@ impl BreviKeyApp {
         cx.notify();
     }
 
-    fn server_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
-        let label = match (self.server_busy, &self.server) {
-            (true, _) => "Servidor MCP: …".to_string(),
-            (false, Some(_)) => "● Servidor MCP encendido".to_string(),
-            (false, None) => "○ Servidor MCP apagado".to_string(),
+    /// URL fija y comando para agregar el MCP en otra máquina, con botón para copiar.
+    fn connection_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(conn) = self.connection.clone() else {
+            return div().into_any_element();
         };
+        let theme = cx.theme().clone();
+        let mono = |t: String| {
+            div()
+                .p_3()
+                .rounded_md()
+                .bg(theme.muted)
+                .font_family("monospace")
+                .text_xs()
+                .child(t)
+        };
+        let cmd = conn.claude_command();
+        div()
+            .v_flex()
+            .gap_2()
+            .child(Self::field("URL del servidor (fija)", cx))
+            .child(mono(conn.url.clone()))
+            .child(Self::field(
+                if conn.public {
+                    "En cada máquina remota, agrega el MCP a Claude Code con"
+                } else {
+                    "En esta máquina, agrega el MCP a Claude Code con"
+                },
+                cx,
+            ))
+            .child(mono(cmd.clone()))
+            .child(
+                div().flex().gap_2().child(
+                    Button::new("copy-conn")
+                        .primary()
+                        .label("Copiar comando")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(cmd.clone()));
+                            this.set_status("Comando copiado", false);
+                            cx.notify();
+                        })),
+                ),
+            )
+            .when(!conn.public, |d| {
+                d.child(div().text_sm().text_color(theme.muted_foreground).child(
+                    "Sin URL pública: solo sirve en esta máquina. Para una URL fija configura el \
+                     acceso remoto con tu dominio en Cloudflare (Acceso remoto).",
+                ))
+            })
+            .into_any_element()
+    }
+
+    fn server_label(&self) -> &'static str {
+        match (self.server_busy, &self.server) {
+            (true, _) => "Servidor MCP: …",
+            (false, Some(_)) => "● Servidor MCP encendido",
+            (false, None) => "○ Servidor MCP apagado",
+        }
+    }
+
+    fn server_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
+        let label = self.server_label();
         Button::new(id)
             .when(self.server.is_some(), |b| b.primary())
             .when(self.server.is_none(), |b| b.outline())
@@ -1066,7 +1110,15 @@ impl BreviKeyApp {
                     div()
                         .flex()
                         .gap_2()
-                        .child(self.server_button("srv", cx))
+                        .child(
+                            Button::new("to-server")
+                                .primary()
+                                .label("Ver URL y comando")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pane = Pane::Server;
+                                    cx.notify();
+                                })),
+                        )
                         .child(
                             Button::new("redo")
                                 .ghost()
@@ -1076,32 +1128,9 @@ impl BreviKeyApp {
                                     cx.notify();
                                 })),
                         ),
-                )
-                .child(Self::field("Conectar un agente", cx))
-                .child(Input::new(&self.cf_agent))
-                .child(
-                    div().flex().gap_2().child(
-                        Button::new("mk-conn")
-                            .outline()
-                            .label("Crear conexión")
-                            .on_click(cx.listener(|this, _, _, cx| this.cf_connect(cx))),
-                    ),
                 );
             if !self.cf_log.is_empty() {
                 col = col.child(mono(self.cf_log.join("\n")));
-            }
-            if let Some(cmd) = self.connection.clone() {
-                let c2 = cmd.clone();
-                col = col.child(mono(cmd)).child(
-                    Button::new("copy-conn")
-                        .primary()
-                        .label("Copiar comando")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(c2.clone()));
-                            this.set_status("Comando copiado", false);
-                            cx.notify();
-                        })),
-                );
             }
             return col.into_any_element();
         }
@@ -1334,7 +1363,17 @@ impl BreviKeyApp {
                         )
                     }),
             )
-            .child(self.server_button("srv-side", cx))
+            .child(
+                Button::new("srv-side")
+                    .when(self.server.is_some(), |b| b.primary())
+                    .when(self.server.is_none(), |b| b.outline())
+                    .label(self.server_label())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.pane = Pane::Server;
+                        this.status = None;
+                        cx.notify();
+                    })),
+            )
             .child(
                 Button::new("new")
                     .primary()
@@ -1640,6 +1679,21 @@ impl BreviKeyApp {
             .into_any_element()
     }
 
+    fn render_server(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        div()
+            .v_flex()
+            .gap_3()
+            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Servidor MCP"))
+            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                "Mientras está encendido, los agentes de otras máquinas usan tus variables con solo \
+                 agregar este MCP: no instalan nada. Sigue encendido aunque cierres la app.",
+            ))
+            .child(div().flex().child(self.server_button("srv", cx)))
+            .child(self.connection_panel(cx))
+            .into_any_element()
+    }
+
     fn render_password(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         div()
@@ -1692,6 +1746,7 @@ impl BreviKeyApp {
             Pane::Edit | Pane::New => self.render_form(cx),
             Pane::Backup => self.render_backup(cx),
             Pane::Password => self.render_password(cx),
+            Pane::Server => self.render_server(cx),
             Pane::Cloud => self.render_cloud(cx),
         };
         div()
