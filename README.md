@@ -98,7 +98,8 @@ skill/brevikey         skill para agentes (SKILL.md)
 ## Instalación
 
 Lo más rápido es bajar los binarios de Linux, macOS o Windows desde
-[Releases](https://github.com/elvisbrevi/BreviKey/releases) (cada archivo trae su `.sha256`).
+[Releases](https://github.com/elvisbrevi/BreviKey/releases) (GitHub muestra el SHA-256 de cada
+archivo; `gh release download` lo verifica al bajarlo).
 
 Para compilar desde el código se requiere Rust estable reciente (probado con 1.100).
 
