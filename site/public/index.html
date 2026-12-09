@@ -86,7 +86,7 @@
       <a class="btn" href="https://github.com/elvisbrevi/BreviKey/releases">Descargar la app</a>
     </div>
     <div class="video">
-      <video src="/trailer.mp4" poster="/poster.jpg" controls autoplay muted loop playsinline preload="metadata" aria-label="Trailer de BreviKey"></video>
+      <video id="trailer" src="/trailer.mp4" poster="/poster.jpg" controls muted loop playsinline preload="none" aria-label="Trailer de BreviKey"></video>
     </div>
   </div>
 </div>
@@ -152,11 +152,20 @@ claude mcp add --transport http brevikey \
 </div>
 
 <script>
+  // Autoplay solo si no se pidió ahorrar datos ni menos movimiento.
+  const v = document.getElementById("trailer");
+  const save = navigator.connection && navigator.connection.saveData;
+  if (!save && !matchMedia("(prefers-reduced-motion: reduce)").matches) v.play().catch(() => {});
   for (const b of document.querySelectorAll(".copy")) {
     b.addEventListener("click", async () => {
       const text = b.parentElement.innerText.replace(/^Copiar\n?/, "").replace(/^¡Copiado!\n?/, "");
-      await navigator.clipboard.writeText(text.trim());
-      b.textContent = "¡Copiado!";
+      try {
+        await navigator.clipboard.writeText(text.trim());
+        b.textContent = "¡Copiado!";
+      } catch {
+        getSelection().selectAllChildren(b.parentElement);
+        b.textContent = "Ctrl+C";
+      }
       setTimeout(() => (b.textContent = "Copiar"), 1500);
     });
   }

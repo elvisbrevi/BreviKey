@@ -1,4 +1,6 @@
 /trailer.mp4
   Cache-Control: public, max-age=86400
-/*.png
+/gui-detalle.png
+  Cache-Control: public, max-age=86400
+/gui-oscuro.png
   Cache-Control: public, max-age=86400

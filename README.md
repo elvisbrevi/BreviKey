@@ -62,6 +62,9 @@ brevikey server command                         # el comando, cuando lo necesite
 cargo install --locked brevikey-gui
 ```
 
+En Linux necesita antes `sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev` (o equivalentes).
+
 O descarga los binarios de Linux, macOS y Windows desde
 [Releases](https://github.com/elvisbrevi/BreviKey/releases).
 
