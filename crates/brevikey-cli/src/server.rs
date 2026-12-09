@@ -37,7 +37,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/health",
-            get(|| async { Json(json!({"ok": true, "name": "brevikey"})) }),
+            // `instance` permite a `brevikey server status` y a la GUI confirmar que es este proceso.
+            get(|| async {
+                Json(json!({"ok": true, "name": "brevikey", "instance": brevikey_core::daemon::instance_id()}))
+            }),
         )
         .with_state(state)
 }
@@ -118,12 +121,17 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     }
 }
 
-pub async fn serve_http(state: AppState, addr: SocketAddr) -> anyhow::Result<()> {
+pub async fn serve_http(
+    state: AppState,
+    addr: SocketAddr,
+    vault: std::path::PathBuf,
+) -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(addr).await?;
     eprintln!(
         "BreviKey MCP escuchando en http://{}/mcp",
         listener.local_addr()?
     );
+    let _announced = brevikey_core::daemon::announce(listener.local_addr()?, &vault)?;
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             shutdown_signal().await;

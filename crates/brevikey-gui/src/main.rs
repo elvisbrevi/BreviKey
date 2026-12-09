@@ -39,6 +39,7 @@ impl AssetSource for AppAssets {
 /// Segundos tras los que se limpia el portapapeles después de copiar.
 const CLIPBOARD_CLEAR_SECS: u64 = 30;
 
+#[derive(PartialEq)]
 enum Screen {
     Locked,
     Unlocked,
@@ -170,7 +171,11 @@ struct BreviKeyApp {
     cf_log: Vec<String>,
     cloud: Option<CloudSetup>,
     connection: Option<String>,
-    server: Option<std::process::Child>,
+    /// Servidor MCP en segundo plano (compartido con `brevikey server`), si está encendido.
+    server: Option<brevikey_core::daemon::ServerInfo>,
+    server_busy: bool,
+    /// Sube con cada encendido/apagado: un sondeo iniciado antes no pisa el resultado.
+    server_epoch: u64,
     confirm_restore: bool,
 
     status: Option<(SharedString, bool)>,
@@ -201,6 +206,19 @@ impl BreviKeyApp {
                 ThemePref::System.apply(window, cx);
             }
         })];
+        // Refleja si el servidor se encendió o apagó desde el CLI.
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_secs(5)).await;
+            let alive = this.update(cx, |this, cx| {
+                if this.screen == Screen::Unlocked {
+                    this.refresh_server(cx);
+                }
+            });
+            if alive.is_err() {
+                break;
+            }
+        })
+        .detach();
         for pw in [&password, &password_confirm] {
             subs.push(
                 cx.subscribe_in(pw, window, |this, _, ev: &InputEvent, window, cx| {
@@ -262,6 +280,8 @@ impl BreviKeyApp {
             cloud: None,
             connection: None,
             server: None,
+            server_busy: false,
+            server_epoch: 0,
             busy: false,
             confirm_restore: false,
             status: None,
@@ -312,6 +332,7 @@ impl BreviKeyApp {
                 self.master = pw;
                 self.screen = Screen::Unlocked;
                 self.status = None;
+                self.refresh_server(cx);
                 for s in [&self.password, &self.password_confirm] {
                     s.update(cx, |s, cx| s.set_value("", window, cx));
                 }
@@ -332,7 +353,6 @@ impl BreviKeyApp {
     }
 
     fn lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.stop_server();
         self.connection = None;
         self.cf_token
             .update(cx, |s, cx| s.set_value("", window, cx));
@@ -902,101 +922,120 @@ impl BreviKeyApp {
             .find(|p| p.exists())
     }
 
-    fn start_server(&mut self, cx: &mut Context<Self>) {
-        let Some(cli) = Self::cli_path() else {
+    /// Consulta el estado real (puede haberse encendido o apagado desde el CLI).
+    fn refresh_server(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.server_epoch;
+        let task = cx
+            .background_executor()
+            .spawn(async { brevikey_core::daemon::running() });
+        cx.spawn(async move |this, cx| {
+            let info = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.server_busy && this.server_epoch == epoch && this.server != info {
+                    this.apply_server(info);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn apply_server(&mut self, info: Option<brevikey_core::daemon::ServerInfo>) {
+        self.set_status(
+            match &info {
+                Some(i) => format!("Servidor MCP encendido en {}", i.url()),
+                None => "Servidor MCP apagado".into(),
+            },
+            false,
+        );
+        self.server = info;
+    }
+
+    /// Enciende o apaga el servidor MCP en segundo plano. Sigue encendido aunque se cierre
+    /// o bloquee la app, igual que con `brevikey server on`.
+    fn toggle_server(&mut self, cx: &mut Context<Self>) {
+        if self.server_busy {
+            return;
+        }
+        let turn_on = self.server.is_none();
+        let cli = Self::cli_path();
+        if turn_on && cli.is_none() {
             return self.set_status(
-                "No encuentro el comando `brevikey`. Instálalo para poder iniciar el servidor.",
+                "No encuentro el comando `brevikey`. Instálalo para poder encender el servidor.",
                 true,
             );
-        };
-        let log_path = Self::server_log();
-        let log = match std::fs::File::create(&log_path) {
-            Ok(f) => f,
-            Err(e) => {
-                return self.set_status(
-                    format!("No se pudo crear {}: {e}", log_path.display()),
-                    true,
-                )
-            }
-        };
-        let child = std::process::Command::new(cli)
-            .arg("--vault")
-            .arg(&self.path)
-            .arg("serve")
-            .env("BREVIKEY_PASSWORD", self.master.as_str())
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(log)
-            .spawn();
-        match child {
-            Ok(c) => {
-                self.server = Some(c);
-                self.set_status("Iniciando servidor…", false);
-                // Comprueba que no haya terminado al arrancar (contraseña, puerto ocupado…).
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.check_server() {
-                            this.set_status(
-                                "Servidor MCP y túnel en marcha mientras la app esté abierta y desbloqueada",
-                                false,
-                            );
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            Err(e) => self.set_status(format!("No se pudo iniciar el servidor: {e}"), true),
         }
+        let path = self.path.clone();
+        let master = self.master.clone();
+        self.server_busy = true;
+        self.server_epoch += 1;
+        self.set_status(
+            if turn_on {
+                "Encendiendo servidor…"
+            } else {
+                "Apagando servidor…"
+            },
+            false,
+        );
+        let task = cx.background_executor().spawn(async move {
+            if !turn_on {
+                return brevikey_core::daemon::stop()
+                    .map(|_| None)
+                    .map_err(|e| e.to_string());
+            }
+            // Errores a un archivo y no a una tubería: en Windows el servidor heredaría la
+            // tubería y esta espera no terminaría hasta apagarlo.
+            let err_path = paths::home_dir().join("server-on.err");
+            let err_file = std::fs::File::create(&err_path).map_err(|e| e.to_string())?;
+            let status = std::process::Command::new(cli.expect("comprobado arriba"))
+                .arg("--vault")
+                .arg(&path)
+                .args(["server", "on"])
+                .env("BREVIKEY_PASSWORD", master.as_str())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(err_file)
+                .status()
+                .map_err(|e| e.to_string())?;
+            let err = std::fs::read_to_string(&err_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&err_path);
+            if !status.success() {
+                return Err(err.trim().trim_start_matches("error: ").to_string());
+            }
+            Ok(brevikey_core::daemon::running())
+        });
+        cx.spawn(async move |this, cx| {
+            let r = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.server_busy = false;
+                match r {
+                    Ok(info) => this.apply_server(info),
+                    Err(e) => this.set_status(format!("Servidor MCP: {e}"), true),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
         cx.notify();
     }
 
-    fn server_log() -> PathBuf {
-        paths::home_dir().join("serve.log")
-    }
-
-    /// Devuelve `true` si el servidor sigue vivo. Si terminó, muestra el motivo.
-    fn check_server(&mut self) -> bool {
-        let Some(c) = self.server.as_mut() else {
-            return false;
+    fn server_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
+        let label = match (self.server_busy, &self.server) {
+            (true, _) => "Servidor MCP: …".to_string(),
+            (false, Some(_)) => "● Servidor MCP encendido".to_string(),
+            (false, None) => "○ Servidor MCP apagado".to_string(),
         };
-        match c.try_wait() {
-            Ok(None) => true,
-            _ => {
-                self.server = None;
-                let log = std::fs::read_to_string(Self::server_log()).unwrap_or_default();
-                let last = log
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("sin detalles");
-                self.set_status(format!("El servidor se detuvo: {last}"), true);
-                false
-            }
-        }
-    }
-
-    /// Detiene el servidor de forma ordenada (SIGTERM) para que cierre también
-    /// cloudflared; si no responde, lo mata.
-    fn stop_server(&mut self) {
-        let Some(mut c) = self.server.take() else {
-            return;
-        };
-        #[cfg(unix)]
-        {
-            let _ = std::process::Command::new("kill")
-                .args(["-TERM", &c.id().to_string()])
-                .status();
-            for _ in 0..50 {
-                if let Ok(Some(_)) = c.try_wait() {
-                    return;
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-        }
-        let _ = c.kill();
-        let _ = c.wait();
+        Button::new(id)
+            .when(self.server.is_some(), |b| b.primary())
+            .when(self.server.is_none(), |b| b.outline())
+            .disabled(self.server_busy)
+            .label(label)
+            .tooltip(if self.server.is_some() {
+                "Pulsa para apagarlo"
+            } else {
+                "Pulsa para encenderlo: los agentes conectados podrán leer tus variables"
+            })
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_server(cx)))
     }
 
     fn render_cloud(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1021,34 +1060,13 @@ impl BreviKeyApp {
             ));
 
         if let Some(cloud) = self.cloud.clone() {
-            if self.server.is_some() {
-                self.check_server();
-            }
-            let running = self.server.is_some();
             col = col
                 .child(div().child(format!("✅ Configurado en {}", cloud.public_url())))
                 .child(
                     div()
                         .flex()
                         .gap_2()
-                        .child(
-                            Button::new("srv")
-                                .primary()
-                                .label(if running {
-                                    "Detener servidor"
-                                } else {
-                                    "Iniciar servidor"
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    if this.server.is_some() {
-                                        this.stop_server();
-                                        this.set_status("Servidor detenido", false);
-                                        cx.notify();
-                                    } else {
-                                        this.start_server(cx);
-                                    }
-                                })),
-                        )
+                        .child(self.server_button("srv", cx))
                         .child(
                             Button::new("redo")
                                 .ghost()
@@ -1316,6 +1334,7 @@ impl BreviKeyApp {
                         )
                     }),
             )
+            .child(self.server_button("srv-side", cx))
             .child(
                 Button::new("new")
                     .primary()
@@ -1704,12 +1723,6 @@ impl BreviKeyApp {
                             .child(self.render_status(cx)),
                     ),
             )
-    }
-}
-
-impl Drop for BreviKeyApp {
-    fn drop(&mut self) {
-        self.stop_server();
     }
 }
 

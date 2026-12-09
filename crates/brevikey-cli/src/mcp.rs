@@ -8,8 +8,9 @@ use serde_json::{json, Value};
 
 pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "BreviKey guarda textos cifrados (claves de API, contraseñas, notas, \
-configuración) con una descripción. Usa list_secrets para descubrir qué hay (no devuelve valores), \
+const INSTRUCTIONS: &str = "BreviKey guarda variables privadas cifradas (claves de API, contraseñas, \
+tokens, usuarios, IDs; hasta 200 caracteres) con una descripción. Trátalas siempre como secretos. \
+No necesitas instalar nada: todo se hace con estas herramientas. Usa list_secrets para descubrir qué hay (no devuelve valores), \
 get_secret para leer el valor de uno concreto, y add_secret/update_secret/delete_secret para \
 modificarlos si tu token lo permite. No repitas valores secretos en tus respuestas salvo que el \
 usuario lo pida.";

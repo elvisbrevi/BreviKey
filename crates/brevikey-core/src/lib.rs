@@ -5,6 +5,7 @@ pub mod backup;
 pub mod cloudflare;
 pub mod cloudflared;
 pub mod crypto;
+pub mod daemon;
 pub mod error;
 pub mod model;
 pub mod paths;
