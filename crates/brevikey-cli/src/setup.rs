@@ -228,11 +228,7 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         None => None,
     };
     let url = res.cloud.public_url();
-    let cf = res
-        .cloud
-        .cf_access_client_id
-        .clone()
-        .zip(res.cloud.cf_access_client_secret.clone());
+    let cf = res.cloud.cf_access();
     if let Some(name) = agent {
         let (info, plain) = vault.create_token(&name, brevikey_core::Scope::ReadWrite)?;
         print_connection(&Connection::new(&url, &plain, cf), Some((&info, &plain)), j)?;

@@ -428,13 +428,17 @@ impl Vault {
         if let Some(p) = self.read(valid)? {
             return Ok(p);
         }
-        let (rec, plain) = new_token(SERVER_TOKEN_NAME, Scope::ReadWrite)?;
+        let (mut rec, plain) = new_token(SERVER_TOKEN_NAME, Scope::ReadWrite)?;
         self.mutate(|d| {
             if let Some(p) = valid(d) {
                 return Ok(p);
             }
-            if d.tokens.iter().any(|t| t.name == rec.name) {
-                return Err(Error::DuplicateToken(rec.name.clone()));
+            // Si el usuario ya usó el nombre para otro token, se toma el siguiente libre.
+            let taken = |n: &str| d.tokens.iter().any(|t| t.name.eq_ignore_ascii_case(n));
+            let mut i = 1;
+            while taken(&rec.name) {
+                i += 1;
+                rec.name = format!("{SERVER_TOKEN_NAME}-{i}");
             }
             d.tokens.push(rec);
             d.server_token = Some(plain.clone());
@@ -721,6 +725,11 @@ mod tests {
         let s2 = v.server_token().unwrap();
         assert_ne!(s1, s2);
         assert!(v.authenticate(&s2).unwrap().is_some());
+        // Si el nombre lo usa otro token, no falla: toma otro nombre.
+        v.revoke_token(SERVER_TOKEN_NAME).unwrap();
+        v.create_token(SERVER_TOKEN_NAME, Scope::Read).unwrap();
+        let s3 = v.server_token().unwrap();
+        assert_eq!(v.authenticate(&s3).unwrap().unwrap().name, "servidor-2");
     }
 
     #[test]

@@ -337,6 +337,7 @@ impl BreviKeyApp {
                     .vault
                     .as_mut()
                     .and_then(|v| v.cloud_setup().ok().flatten());
+                self.load_connection();
                 if creating {
                     // Primera vez: llevar directo al asistente de acceso remoto.
                     self.pane = Pane::Cloud;
@@ -860,7 +861,7 @@ impl BreviKeyApp {
                             this.reload_backup_form = true;
                             this.set_status(format!("Listo: {}", res.cloud.public_url()), false);
                             this.cloud = Some(res.cloud);
-                            this.connection = None;
+                            this.load_connection();
                         }
                     }
                     Err(e) => this.set_status(e.to_string(), true),
@@ -872,13 +873,20 @@ impl BreviKeyApp {
     }
 
     /// Comando fijo para agregar el MCP en otras máquinas (se calcula una vez por sesión).
+    /// Recalcula el comando con el token actual y el servidor encendido. Se llama al
+    /// desbloquear, al cambiar el estado del servidor y en el sondeo de 5 s (así un token
+    /// revocado desde el CLI se actualiza solo); nunca desde el render.
     fn load_connection(&mut self) {
-        if self.connection.is_some() {
-            return;
-        }
         let Some(v) = self.vault.as_mut() else { return };
-        let r = brevikey_core::daemon::server_connection(v);
-        self.connection = self.report(r);
+        let token = v.server_token();
+        let Some(token) = self.report(token) else {
+            return;
+        };
+        let conn =
+            brevikey_core::daemon::connection(&token, self.cloud.as_ref(), self.server.as_ref());
+        if self.connection.as_ref().map(|c| c.claude_command()) != Some(conn.claude_command()) {
+            self.connection = Some(conn);
+        }
     }
 
     fn cli_path() -> Option<PathBuf> {
@@ -906,20 +914,21 @@ impl BreviKeyApp {
         cx.spawn(async move |this, cx| {
             let info = task.await;
             let _ = this.update(cx, |this, cx| {
-                if !this.server_busy && this.server_epoch == epoch && this.server != info {
-                    this.apply_server(info);
-                    cx.notify();
+                if this.server_busy || this.server_epoch != epoch {
+                    return;
                 }
+                if this.server != info {
+                    this.apply_server(info);
+                } else {
+                    this.load_connection();
+                }
+                cx.notify();
             });
         })
         .detach();
     }
 
     fn apply_server(&mut self, info: Option<brevikey_core::daemon::ServerInfo>) {
-        // Sin túnel la URL local depende del puerto del servidor encendido.
-        if self.cloud.is_none() {
-            self.connection = None;
-        }
         self.set_status(
             match &info {
                 Some(i) => format!("Servidor MCP encendido en {}", i.url()),
@@ -928,6 +937,7 @@ impl BreviKeyApp {
             false,
         );
         self.server = info;
+        self.load_connection();
     }
 
     /// Enciende o apaga el servidor MCP en segundo plano. Sigue encendido aunque se cierre
@@ -1000,7 +1010,6 @@ impl BreviKeyApp {
 
     /// URL fija y comando para agregar el MCP en otra máquina, con botón para copiar.
     fn connection_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        self.load_connection();
         let Some(conn) = self.connection.clone() else {
             return div().into_any_element();
         };
@@ -1050,12 +1059,16 @@ impl BreviKeyApp {
             .into_any_element()
     }
 
+    fn server_label(&self) -> &'static str {
+        match (self.server_busy, &self.server) {
+            (true, _) => "Servidor MCP: …",
+            (false, Some(_)) => "● Servidor MCP encendido",
+            (false, None) => "○ Servidor MCP apagado",
+        }
+    }
+
     fn server_button(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
-        let label = match (self.server_busy, &self.server) {
-            (true, _) => "Servidor MCP: …".to_string(),
-            (false, Some(_)) => "● Servidor MCP encendido".to_string(),
-            (false, None) => "○ Servidor MCP apagado".to_string(),
-        };
+        let label = self.server_label();
         Button::new(id)
             .when(self.server.is_some(), |b| b.primary())
             .when(self.server.is_none(), |b| b.outline())
@@ -1354,11 +1367,7 @@ impl BreviKeyApp {
                 Button::new("srv-side")
                     .when(self.server.is_some(), |b| b.primary())
                     .when(self.server.is_none(), |b| b.outline())
-                    .label(if self.server.is_some() {
-                        "● Servidor MCP encendido"
-                    } else {
-                        "○ Servidor MCP apagado"
-                    })
+                    .label(self.server_label())
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.pane = Pane::Server;
                         this.status = None;

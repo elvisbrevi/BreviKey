@@ -65,6 +65,13 @@ impl CloudSetup {
     pub fn public_url(&self) -> String {
         format!("https://{}", self.hostname)
     }
+
+    /// Credenciales del Service Token de Access (id, secreto), si se configuró.
+    pub fn cf_access(&self) -> Option<(String, String)> {
+        self.cf_access_client_id
+            .clone()
+            .zip(self.cf_access_client_secret.clone())
+    }
 }
 
 /// URL que abre el panel de Cloudflare con un token ya armado.

@@ -580,12 +580,7 @@ fn run() -> Result<()> {
                 .unwrap_or_else(|| "http://127.0.0.1:7878".into());
             let cf = match (cf_access_id, cf_access_secret) {
                 (Some(i), Some(s)) => Some((i, s)),
-                _ => cloud.as_ref().and_then(|c| {
-                    Some((
-                        c.cf_access_client_id.clone()?,
-                        c.cf_access_client_secret.clone()?,
-                    ))
-                }),
+                _ => cloud.as_ref().and_then(|c| c.cf_access()),
             };
             let (info, plain) = v.create_token(&name, scope)?;
             let conn = brevikey_core::daemon::Connection::new(&url, &plain, cf);
@@ -697,26 +692,40 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
             }
         }
         ServerCmd::On => {
-            let (info, conn) = match daemon::running() {
-                Some(info) if !daemon::serves(&info, path) => bail!(
-                    "ya hay un servidor encendido para otra bóveda ({}); apágalo con `brevikey server off`",
-                    info.vault.display()
-                ),
-                Some(info) => {
-                    let mut v = unlock()?;
-                    (info, daemon::server_connection(&mut v)?)
+            let running = daemon::running();
+            if let Some(info) = &running {
+                if !daemon::serves(info, path) {
+                    bail!(
+                        "ya hay un servidor encendido para otra bóveda ({}); apágalo con `brevikey server off`",
+                        info.vault.display()
+                    );
                 }
-                None => {
-                    if !path.exists() {
-                        bail!("no hay bóveda en {}; ejecuta `brevikey init`", path.display());
-                    }
-                    let pw = password("Contraseña maestra: ")?;
-                    // Se abre antes de lanzar: falla rápido si la contraseña es incorrecta.
-                    let mut v = Vault::unlock(path, &pw)?;
-                    let info = start_server(path, &pw)?;
-                    (info, daemon::server_connection(&mut v)?)
+                // Sin forma de pedir la contraseña (scripts, systemd) solo se confirma el estado.
+                if std::env::var_os("BREVIKEY_PASSWORD").is_none()
+                    && !std::io::stdin().is_terminal()
+                {
+                    report(Some(info));
+                    return Ok(());
                 }
+            }
+            if !path.exists() {
+                bail!(
+                    "no hay bóveda en {}; ejecuta `brevikey init`",
+                    path.display()
+                );
+            }
+            let pw = password("Contraseña maestra: ")?;
+            // Token y configuración antes de encender: después ya nada puede fallar.
+            let mut v = Vault::unlock(path, &pw)?;
+            let token = v.server_token()?;
+            let cloud = v.cloud_setup()?;
+            drop(v);
+            let info = match running {
+                Some(info) => info,
+                None => start_server(path, &pw)?,
             };
+            let conn = daemon::connection(&token, cloud.as_ref(), Some(&info));
+            let restart = cloud.is_some() && info.public_url.is_none();
             if j {
                 print_json(&json!({
                     "running": true,
@@ -725,28 +734,19 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
                     "pid": info.pid,
                     "command": conn.claude_command(),
                     "config": conn.config(),
+                    "restart_needed": restart,
                 }));
-            } else {
-                println!("Servidor MCP encendido.\n\n  URL: {}\n", conn.url);
+                return Ok(());
+            }
+            println!("Servidor MCP encendido (pid {}).", info.pid);
+            if restart {
                 println!(
-                    "{}, agrega el MCP a Claude Code con:\n\n  {}\n",
-                    if conn.public {
-                        "En cada máquina remota"
-                    } else {
-                        "En esta máquina"
-                    },
-                    conn.claude_command()
-                );
-                if !conn.public {
-                    println!(
-                        "Aviso: sin URL pública, solo sirve en esta máquina. Para una URL fija, ejecuta una vez\n\
-                         `brevikey setup --hostname keys.tu-dominio.com` (necesita un dominio en Cloudflare).\n"
-                    );
-                }
-                println!(
-                    "Vuelve a verlo (y la configuración JSON para otros clientes) con `brevikey server command`."
+                    "\nAviso: se encendió antes de configurar la URL pública. Para activarla:\n  \
+                     brevikey server off && brevikey server on"
                 );
             }
+            setup::print_connection(&conn, None, false)?;
+            println!("Vuelve a verlo cuando quieras con `brevikey server command`.");
         }
     }
     Ok(())
