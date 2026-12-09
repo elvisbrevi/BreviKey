@@ -343,7 +343,10 @@ fn confirm(msg: &str) -> Result<bool> {
     std::io::stderr().flush()?;
     let mut s = String::new();
     std::io::stdin().read_line(&mut s)?;
-    Ok(matches!(s.trim().to_lowercase().as_str(), "y" | "yes" | "s" | "si" | "sí"))
+    Ok(matches!(
+        s.trim().to_lowercase().as_str(),
+        "y" | "yes" | "s" | "si" | "sí"
+    ))
 }
 
 pub(crate) fn print_json(v: &serde_json::Value) {
