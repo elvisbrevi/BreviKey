@@ -4,6 +4,11 @@ description = "Interfaz de escritorio de BreviKey (gpui)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["secrets", "vault", "gpui", "encryption", "gui"]
+categories = ["gui", "cryptography"]
 
 [[bin]]
 name = "brevikey-gui"

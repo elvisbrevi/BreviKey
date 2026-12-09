@@ -4,6 +4,11 @@ description = "Núcleo de BreviKey: bóveda cifrada, tokens y respaldos"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+authors.workspace = true
+repository.workspace = true
+readme.workspace = true
+keywords = ["secrets", "vault", "encryption", "backup"]
+categories = ["cryptography"]
 
 [dependencies]
 serde.workspace = true

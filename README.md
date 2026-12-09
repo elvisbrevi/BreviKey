@@ -70,9 +70,15 @@ Lo más rápido es bajar los binarios de Linux, macOS o Windows desde
 Para compilar desde el código se requiere Rust estable reciente (probado con 1.100).
 
 ```bash
+cargo install --locked brevikey             # desde crates.io: instala `brevikey`
+cargo install --locked brevikey-gui         # desde crates.io: la GUI (opcional)
+# o desde el código:
 cargo install --path crates/brevikey-cli      # instala `brevikey`
 cargo install --path crates/brevikey-gui      # instala `brevikey-gui` (opcional)
 ```
+
+Si antes instalaste desde el código cuando el paquete se llamaba `brevikey-cli`, quítalo primero
+con `cargo uninstall brevikey-cli` (o agrega `--force`).
 
 La GUI en Linux necesita las librerías gráficas del sistema:
 
