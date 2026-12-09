@@ -174,6 +174,8 @@ struct BreviKeyApp {
     /// Servidor MCP en segundo plano (compartido con `brevikey server`), si está encendido.
     server: Option<brevikey_core::daemon::ServerInfo>,
     server_busy: bool,
+    /// Sube con cada encendido/apagado: un sondeo iniciado antes no pisa el resultado.
+    server_epoch: u64,
     confirm_restore: bool,
 
     status: Option<(SharedString, bool)>,
@@ -279,6 +281,7 @@ impl BreviKeyApp {
             connection: None,
             server: None,
             server_busy: false,
+            server_epoch: 0,
             busy: false,
             confirm_restore: false,
             status: None,
@@ -921,26 +924,31 @@ impl BreviKeyApp {
 
     /// Consulta el estado real (puede haberse encendido o apagado desde el CLI).
     fn refresh_server(&mut self, cx: &mut Context<Self>) {
+        let epoch = self.server_epoch;
         let task = cx
             .background_executor()
             .spawn(async { brevikey_core::daemon::running() });
         cx.spawn(async move |this, cx| {
             let info = task.await;
             let _ = this.update(cx, |this, cx| {
-                if !this.server_busy && this.server != info {
-                    this.set_status(
-                        match &info {
-                            Some(i) => format!("Servidor MCP encendido en {}", i.url()),
-                            None => "Servidor MCP apagado".into(),
-                        },
-                        false,
-                    );
-                    this.server = info;
+                if !this.server_busy && this.server_epoch == epoch && this.server != info {
+                    this.apply_server(info);
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    fn apply_server(&mut self, info: Option<brevikey_core::daemon::ServerInfo>) {
+        self.set_status(
+            match &info {
+                Some(i) => format!("Servidor MCP encendido en {}", i.url()),
+                None => "Servidor MCP apagado".into(),
+            },
+            false,
+        );
+        self.server = info;
     }
 
     /// Enciende o apaga el servidor MCP en segundo plano. Sigue encendido aunque se cierre
@@ -960,6 +968,7 @@ impl BreviKeyApp {
         let path = self.path.clone();
         let master = self.master.clone();
         self.server_busy = true;
+        self.server_epoch += 1;
         self.set_status(
             if turn_on {
                 "Encendiendo servidor…"
@@ -974,16 +983,23 @@ impl BreviKeyApp {
                     .map(|_| None)
                     .map_err(|e| e.to_string());
             }
-            let out = std::process::Command::new(cli.expect("comprobado arriba"))
+            // Errores a un archivo y no a una tubería: en Windows el servidor heredaría la
+            // tubería y esta espera no terminaría hasta apagarlo.
+            let err_path = paths::home_dir().join("server-on.err");
+            let err_file = std::fs::File::create(&err_path).map_err(|e| e.to_string())?;
+            let status = std::process::Command::new(cli.expect("comprobado arriba"))
                 .arg("--vault")
                 .arg(&path)
                 .args(["server", "on"])
                 .env("BREVIKEY_PASSWORD", master.as_str())
                 .stdin(std::process::Stdio::null())
-                .output()
+                .stdout(std::process::Stdio::null())
+                .stderr(err_file)
+                .status()
                 .map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                let err = String::from_utf8_lossy(&out.stderr);
+            let err = std::fs::read_to_string(&err_path).unwrap_or_default();
+            let _ = std::fs::remove_file(&err_path);
+            if !status.success() {
                 return Err(err.trim().trim_start_matches("error: ").to_string());
             }
             Ok(brevikey_core::daemon::running())
@@ -993,16 +1009,7 @@ impl BreviKeyApp {
             let _ = this.update(cx, |this, cx| {
                 this.server_busy = false;
                 match r {
-                    Ok(info) => {
-                        this.set_status(
-                            match &info {
-                                Some(i) => format!("Servidor MCP encendido en {}", i.url()),
-                                None => "Servidor MCP apagado".into(),
-                            },
-                            false,
-                        );
-                        this.server = info;
-                    }
+                    Ok(info) => this.apply_server(info),
                     Err(e) => this.set_status(format!("Servidor MCP: {e}"), true),
                 }
                 cx.notify();

@@ -622,7 +622,7 @@ fn run() -> Result<()> {
                     std::time::Duration::from_secs(backup_every * 60),
                 ));
             }
-            rt.block_on(server::serve_http(state, addr))?;
+            rt.block_on(server::serve_http(state, addr, path.clone()))?;
         }
         Cmd::Mcp => {
             let v = open()?;
@@ -672,6 +672,12 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
         }
         ServerCmd::On => {
             if let Some(info) = daemon::running() {
+                if !daemon::serves(&info, path) {
+                    bail!(
+                        "ya hay un servidor encendido para otra bóveda ({}); apágalo con `brevikey server off`",
+                        info.vault.display()
+                    );
+                }
                 report(Some(&info));
                 return Ok(());
             }
@@ -681,9 +687,8 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
                     path.display()
                 );
             }
-            // Se verifica aquí para no lanzar un proceso que fallará con la contraseña.
+            // `serve` comprueba la contraseña; si es incorrecta termina y se muestra su error.
             let pw = password("Contraseña maestra: ")?;
-            Vault::unlock(path, &pw)?;
             std::fs::create_dir_all(paths::home_dir())?;
             let log = std::fs::File::create(daemon::log_path())?;
             let mut child = std::process::Command::new(std::env::current_exe()?);
@@ -713,8 +718,14 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
                     report(Some(&info));
                     return Ok(());
                 }
-                if child.try_wait()?.is_some() || std::time::Instant::now() > deadline {
-                    let _ = child.kill();
+                if std::time::Instant::now() > deadline {
+                    // No se mata: podría dejar huérfano a cloudflared. Sigue arrancando.
+                    bail!(
+                        "el servidor aún no responde tras 120 s; sigue arrancando (revisa `brevikey server status` o {})",
+                        daemon::log_path().display()
+                    );
+                }
+                if child.try_wait()?.is_some() {
                     let log = std::fs::read_to_string(daemon::log_path()).unwrap_or_default();
                     let last = log.lines().rev().find(|l| !l.trim().is_empty());
                     bail!(

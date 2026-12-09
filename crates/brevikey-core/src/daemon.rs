@@ -2,7 +2,8 @@
 //! `serve` anuncia su pid y dirección en `server.json`; cualquiera puede consultarlo o apagarlo.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +14,11 @@ use crate::error::{Error, Result};
 pub struct ServerInfo {
     pub pid: u32,
     pub addr: SocketAddr,
+    /// Bóveda que sirve.
+    pub vault: PathBuf,
+    /// Identificador aleatorio de este proceso; `/health` lo devuelve para confirmar que el
+    /// anuncio no es de un proceso que ya murió (sin exponer datos de la máquina).
+    pub instance: String,
 }
 
 impl ServerInfo {
@@ -29,6 +35,23 @@ fn info_path() -> PathBuf {
 /// Registro de errores del servidor lanzado en segundo plano.
 pub fn log_path() -> PathBuf {
     crate::paths::home_dir().join("serve.log")
+}
+
+/// Identificador aleatorio de este proceso (lo devuelve `/health`).
+pub fn instance_id() -> &'static str {
+    static ID: OnceLock<String> = OnceLock::new();
+    ID.get_or_init(|| {
+        use rand::RngCore;
+        let mut b = [0u8; 12];
+        rand::rngs::OsRng.fill_bytes(&mut b);
+        b.iter().map(|x| format!("{x:02x}")).collect()
+    })
+}
+
+/// ¿`info` sirve la bóveda `vault`?
+pub fn serves(info: &ServerInfo, vault: &Path) -> bool {
+    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    canon(&info.vault) == canon(vault)
 }
 
 /// Para consultar un servidor que escucha en 0.0.0.0 / :: se usa el loopback.
@@ -56,10 +79,12 @@ impl Drop for Announcement {
 }
 
 /// Lo llama `serve` cuando ya escucha en `addr`.
-pub fn announce(addr: SocketAddr) -> Result<Announcement> {
+pub fn announce(addr: SocketAddr, vault: &Path) -> Result<Announcement> {
     let info = ServerInfo {
         pid: std::process::id(),
         addr,
+        vault: vault.to_path_buf(),
+        instance: instance_id().to_string(),
     };
     std::fs::create_dir_all(crate::paths::home_dir())?;
     std::fs::write(info_path(), serde_json::to_vec(&info)?)?;
@@ -70,8 +95,8 @@ fn read() -> Option<ServerInfo> {
     serde_json::from_slice(&std::fs::read(info_path()).ok()?).ok()
 }
 
-/// El servidor encendido, comprobado contra su `/health` (debe responder con el mismo pid,
-/// así un anuncio viejo de un proceso que murió no cuenta).
+/// El servidor encendido, comprobado contra su `/health` (debe responder con el mismo
+/// identificador, así un anuncio viejo de un proceso que murió no cuenta).
 pub fn running() -> Option<ServerInfo> {
     let info = read()?;
     // Sin proxy: es una petición a la propia máquina.
@@ -88,7 +113,7 @@ pub fn running() -> Option<ServerInfo> {
         .read_to_string()
         .ok()?;
     let v: serde_json::Value = serde_json::from_str(&body).ok()?;
-    (v["name"] == "brevikey" && v["pid"] == info.pid).then_some(info)
+    (v["name"] == "brevikey" && v["instance"] == info.instance.as_str()).then_some(info)
 }
 
 /// Apaga el servidor encendido. Devuelve `false` si no había ninguno.
@@ -107,7 +132,19 @@ pub fn stop() -> Result<bool> {
     let status = std::process::Command::new("taskkill")
         .args(["/PID", &pid, "/T", "/F"])
         .status();
-    status.map_err(|e| Error::Invalid(format!("no se pudo detener el servidor: {e}")))?;
+    match status {
+        Ok(s) if s.success() => {}
+        Ok(s) => {
+            return Err(Error::Invalid(format!(
+                "no se pudo detener el servidor (pid {pid}): la señal falló ({s})"
+            )))
+        }
+        Err(e) => {
+            return Err(Error::Invalid(format!(
+                "no se pudo detener el servidor (pid {pid}): {e}"
+            )))
+        }
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     while running().is_some() {
         if Instant::now() > deadline {
