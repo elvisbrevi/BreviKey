@@ -113,7 +113,8 @@ enum Cmd {
         )]
         cf_access_secret: Option<String>,
     },
-    /// Inicia el servidor MCP por HTTP para agentes en otras máquinas.
+    /// Corre el servidor MCP por HTTP en primer plano (para systemd); `server on` lo deja en
+    /// segundo plano.
     Serve {
         #[arg(long, default_value = "127.0.0.1", env = "BREVIKEY_HOST")]
         host: String,
@@ -136,6 +137,9 @@ enum Cmd {
     Setup(setup::SetupArgs),
     /// Servidor MCP por stdio (para agentes en esta misma máquina).
     Mcp,
+    /// Enciende, apaga o consulta el servidor MCP en segundo plano (el mismo que la GUI).
+    #[command(subcommand)]
+    Server(ServerCmd),
     /// Respaldos en la nube.
     #[command(subcommand)]
     Backup(BackupCmd),
@@ -143,6 +147,16 @@ enum Cmd {
     Passwd,
     /// Muestra la ruta de la bóveda.
     Where,
+}
+
+#[derive(Subcommand)]
+enum ServerCmd {
+    /// Lo enciende en segundo plano con la configuración de `serve` (pide la contraseña).
+    On,
+    /// Lo apaga.
+    Off,
+    /// Muestra si está encendido y dónde escucha.
+    Status,
 }
 
 #[derive(Subcommand)]
@@ -615,6 +629,7 @@ fn run() -> Result<()> {
             tokio::runtime::Runtime::new()?
                 .block_on(server::serve_stdio(mcp::McpHandler::new(v)))?;
         }
+        Cmd::Server(c) => server_cmd(c, &path, j)?,
         Cmd::Backup(b) => backup(b, &path, j, open)?,
         Cmd::Passwd => {
             if !path.exists() {
@@ -628,6 +643,87 @@ fn run() -> Result<()> {
             let new = new_password_interactive()?;
             v.change_password(&old, &new)?;
             println!("Contraseña cambiada");
+        }
+    }
+    Ok(())
+}
+
+fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
+    use brevikey_core::daemon;
+    let report = |info: Option<&daemon::ServerInfo>| {
+        if j {
+            print_json(&json!({
+                "running": info.is_some(),
+                "url": info.map(|i| i.url()),
+                "pid": info.map(|i| i.pid),
+            }));
+        } else {
+            match info {
+                Some(i) => println!("Servidor MCP encendido en {} (pid {})", i.url(), i.pid),
+                None => println!("Servidor MCP apagado"),
+            }
+        }
+    };
+    match cmd {
+        ServerCmd::Status => report(daemon::running().as_ref()),
+        ServerCmd::Off => {
+            daemon::stop()?;
+            report(None);
+        }
+        ServerCmd::On => {
+            if let Some(info) = daemon::running() {
+                report(Some(&info));
+                return Ok(());
+            }
+            if !path.exists() {
+                bail!(
+                    "no hay bóveda en {}; ejecuta `brevikey init`",
+                    path.display()
+                );
+            }
+            // Se verifica aquí para no lanzar un proceso que fallará con la contraseña.
+            let pw = password("Contraseña maestra: ")?;
+            Vault::unlock(path, &pw)?;
+            std::fs::create_dir_all(paths::home_dir())?;
+            let log = std::fs::File::create(daemon::log_path())?;
+            let mut child = std::process::Command::new(std::env::current_exe()?);
+            child
+                .arg("--vault")
+                .arg(path)
+                .arg("serve")
+                .env("BREVIKEY_PASSWORD", pw.as_str())
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(log);
+            // Desligado de esta terminal: sigue encendido al cerrarla.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut child, 0);
+            #[cfg(windows)]
+            std::os::windows::process::CommandExt::creation_flags(
+                &mut child,
+                0x0000_0008 | 0x0000_0200,
+            ); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+            let mut child = child
+                .spawn()
+                .context("no se pudo lanzar `brevikey serve`")?;
+            // El túnel puede tardar en descargar cloudflared la primera vez.
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            loop {
+                if let Some(info) = daemon::running() {
+                    report(Some(&info));
+                    return Ok(());
+                }
+                if child.try_wait()?.is_some() || std::time::Instant::now() > deadline {
+                    let _ = child.kill();
+                    let log = std::fs::read_to_string(daemon::log_path()).unwrap_or_default();
+                    let last = log.lines().rev().find(|l| !l.trim().is_empty());
+                    bail!(
+                        "el servidor no arrancó: {}",
+                        last.unwrap_or("sin detalles (revisa serve.log)")
+                    );
+                }
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
         }
     }
     Ok(())

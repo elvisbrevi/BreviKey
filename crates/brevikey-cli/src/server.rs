@@ -37,7 +37,10 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/health",
-            get(|| async { Json(json!({"ok": true, "name": "brevikey"})) }),
+            // El pid permite a `brevikey server status` y a la GUI confirmar que es este proceso.
+            get(|| async {
+                Json(json!({"ok": true, "name": "brevikey", "pid": std::process::id()}))
+            }),
         )
         .with_state(state)
 }
@@ -124,6 +127,7 @@ pub async fn serve_http(state: AppState, addr: SocketAddr) -> anyhow::Result<()>
         "BreviKey MCP escuchando en http://{}/mcp",
         listener.local_addr()?
     );
+    let _announced = brevikey_core::daemon::announce(listener.local_addr()?)?;
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             shutdown_signal().await;

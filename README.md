@@ -40,11 +40,11 @@ brevikey setup
 4. Descarga `cloudflared` si no lo tienes (verifica su SHA-256 con el que publica GitHub).
 5. Opcionalmente crea la conexión de tu primer agente y te da el comando para pegar.
 
-Después solo deja corriendo `brevikey serve` (levanta también el túnel) y conecta más agentes
-con `brevikey connect <nombre>`; la URL y las cabeceras de Access se ponen solas.
+Después enciende el servidor con `brevikey server on` (levanta también el túnel) y conecta más
+agentes con `brevikey connect <nombre>`; la URL y las cabeceras de Access se ponen solas.
 
 En la app de escritorio, el mismo asistente está en **Acceso remoto (Cloudflare)**. Se abre solo
-al crear la bóveda y tiene un botón para iniciar el servidor.
+al crear la bóveda.
 
 | Asistente | Conexión de un agente |
 |---|---|
@@ -117,12 +117,22 @@ claude mcp add brevikey -e BREVIKEY_PASSWORD=… -- brevikey mcp
 
 ### Desde otras máquinas (HTTP)
 
-En la máquina servidor:
+**Las máquinas remotas no instalan nada**: ni BreviKey, ni la skill, ni `cloudflared`. Solo
+configuran el servidor MCP en su agente; el servidor le explica al agente cómo usar las variables.
+
+En la máquina servidor (la que guarda la bóveda) se usa la GUI o el CLI, y el servidor MCP se
+enciende o apaga desde cualquiera de los dos (es el mismo servidor):
 
 ```bash
-brevikey serve                       # escucha en 127.0.0.1:7878, endpoint /mcp
+brevikey server on                   # lo enciende en segundo plano (127.0.0.1:7878, /mcp)
+brevikey server status               # ¿está encendido?
+brevikey server off                  # lo apaga
 brevikey connect laptop --url https://keys.tudominio.com
 ```
+
+En la GUI es el botón **Servidor MCP encendido / apagado** de la barra lateral. Sigue encendido
+aunque cierres o bloquees la app, hasta que lo apagues. `brevikey serve` hace lo mismo en primer
+plano (para systemd).
 
 `connect` crea un token (`bk_…`) y muestra el comando listo para la otra máquina:
 
@@ -174,7 +184,9 @@ loginctl enable-linger "$USER"   # que arranque sin iniciar sesión
 journalctl --user -u brevikey -f
 ```
 
-`serve` levanta también el túnel de `brevikey setup` y termina limpio con SIGTERM.
+`serve` levanta también el túnel de `brevikey setup` y termina limpio con SIGTERM. Con systemd,
+`brevikey server status` y el botón de la GUI también lo ven; para que no vuelva a arrancar en el
+siguiente inicio de sesión usa `systemctl --user disable --now brevikey`.
 
 ### Exponerlo fuera de tu red a mano: Cloudflare Tunnel
 
@@ -209,9 +221,10 @@ No uses el login interactivo de Access (correo/Google): obligaría a usar navega
 > descifrados por ella. La bóveda en disco y los respaldos siguen cifrados de punta a punta.
 > Si prefieres que nada salga de tu red privada, usa Tailscale (requiere instalarlo en cada cliente).
 
-## Skill para agentes
+## Skill para agentes (opcional)
 
-Copia `skill/brevikey` a la carpeta de skills de tu agente, por ejemplo
+No hace falta para usar BreviKey por MCP: el servidor ya le da al agente las instrucciones. Sirve
+para agentes que corren en la máquina servidor y usan el CLI. Copia `skill/brevikey` a la carpeta de skills de tu agente, por ejemplo
 `~/.claude/skills/brevikey`. Explica cómo descubrir, leer y guardar secretos con el CLI o
 el MCP sin exponer valores.
 

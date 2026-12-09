@@ -1,16 +1,17 @@
 ---
 name: brevikey
-description: Guardar, buscar, leer, editar, copiar o eliminar textos cifrados (claves de API, contraseñas, tokens, notas, configuración) en BreviKey mediante su CLI o su servidor MCP. Úsala cuando el usuario mencione BreviKey o necesites un secreto o credencial que podría estar guardado ahí.
+description: Guardar, buscar, leer, editar, copiar o eliminar variables privadas cifradas (claves de API, contraseñas, tokens, usuarios, IDs) en BreviKey mediante su CLI o su servidor MCP. Úsala cuando el usuario mencione BreviKey o necesites un secreto o credencial que podría estar guardado ahí.
 ---
 
 # BreviKey
 
-BreviKey guarda textos cifrados, cada uno con un **nombre** único (p. ej. `OPENAI_API_KEY`)
+BreviKey guarda variables privadas cifradas (hasta 200 caracteres), cada una con un **nombre** único (p. ej. `OPENAI_API_KEY`)
 y una **descripción** de lo que es. Hay dos formas de usarlo:
 
 1. **MCP** (preferida si el servidor `brevikey` está conectado): herramientas
-   `list_secrets`, `get_secret`, `add_secret`, `update_secret`, `delete_secret`.
-2. **CLI** `brevikey` en la máquina donde está instalada la bóveda.
+   `list_secrets`, `get_secret`, `add_secret`, `update_secret`, `delete_secret`. Es la única
+   vía en máquinas remotas, que no tienen BreviKey instalado.
+2. **CLI** `brevikey`, solo en la máquina servidor (donde está la bóveda).
 
 ## Reglas
 
