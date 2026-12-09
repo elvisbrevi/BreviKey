@@ -282,13 +282,47 @@ pub fn print_connection(
     println!("  {}\n", conn.claude_command());
     println!("Configuración JSON genérica (Cursor, Claude Desktop, etc.):\n");
     println!("{}\n", serde_json::to_string_pretty(&conn.config())?);
-    if !conn.public {
-        println!(
-            "Aviso: sin URL pública, solo sirve en esta máquina. Para una URL fija, ejecuta una vez\n\
-             `brevikey setup --hostname keys.tu-dominio.com` (necesita un dominio en Cloudflare).\n"
-        );
+    if let Some(w) = conn.warning() {
+        println!("Aviso: {w}\n");
     }
     Ok(())
+}
+
+/// Levanta un Quick Tunnel hacia `local_url` y espera su URL pública (hasta 30 s).
+pub fn start_quick_tunnel(local_url: &str) -> Result<(TunnelGuard, String)> {
+    use std::io::BufRead;
+    let bin = cloudflared::ensure().context("no se pudo preparar cloudflared")?;
+    let mut child = cloudflared::quick_command(&bin, local_url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .context("no se pudo iniciar cloudflared")?;
+    let stderr = child.stderr.take().expect("stderr con pipe");
+    let guard = TunnelGuard(child);
+    let (tx, rx) = std::sync::mpsc::channel();
+    // Se sigue leyendo después de encontrar la URL: si nadie vacía la tubería, cloudflared se bloquea.
+    std::thread::spawn(move || {
+        let mut last = String::new();
+        for line in std::io::BufReader::new(stderr)
+            .lines()
+            .map_while(|l| l.ok())
+        {
+            if let Some(url) = cloudflared::quick_url(&line) {
+                let _ = tx.send(Ok(url));
+            } else if !line.trim().is_empty() {
+                last = line;
+            }
+        }
+        // cloudflared terminó sin URL: se informa su último mensaje (p. ej. límite 429).
+        let _ = tx.send(Err(last));
+    });
+    let url = match rx.recv_timeout(std::time::Duration::from_secs(30)) {
+        Ok(Ok(url)) => url,
+        Ok(Err(last)) => anyhow::bail!("cloudflared no pudo crear el Quick Tunnel: {last}"),
+        Err(_) => anyhow::bail!("cloudflared no entregó una URL pública en 30 s"),
+    };
+    eprintln!("Quick Tunnel activo: {url}/mcp (cambia en cada encendido)");
+    Ok((guard, url))
 }
 
 /// Proceso de cloudflared que se cierra al soltarlo.

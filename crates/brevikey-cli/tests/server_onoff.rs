@@ -30,6 +30,7 @@ fn brevikey(home: &Path, port: u16, args: &[&str]) -> Output {
         .env_remove("BREVIKEY_VAULT")
         .env("BREVIKEY_PASSWORD", "clave-de-prueba")
         .env("BREVIKEY_PORT", port.to_string())
+        .env("BREVIKEY_NO_TUNNEL", "1")
         .env("BREVIKEY_BACKUP_EVERY", "0")
         .output()
         .unwrap()

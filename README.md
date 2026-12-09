@@ -26,20 +26,31 @@ En el servidor (la máquina que guarda las variables):
 
 ```bash
 cargo install --locked brevikey
-brevikey setup --hostname keys.tu-dominio.com   # solo la primera vez: crea la bóveda y la URL fija
+brevikey init                                   # crea la bóveda
 brevikey server on                              # enciende el servidor y te da el comando
 ```
 
 En cada máquina remota, pega el comando que entregó `server on` (no se instala nada más):
 
 ```bash
-claude mcp add --transport http brevikey https://keys.tu-dominio.com/mcp --header "Authorization: Bearer bk_…" …
+claude mcp add --transport http brevikey https://….trycloudflare.com/mcp --header "Authorization: Bearer bk_…"
 ```
 
-La URL es fija y única para ese servidor (tu subdominio) y el comando es siempre el mismo:
-vuelve a verlo cuando quieras con `brevikey server command` o, en la app de escritorio, en el
-botón **Servidor MCP** de la barra lateral (con «Copiar comando»). Si revocas el token
-`servidor`, el siguiente `server on` genera uno nuevo y el comando cambia.
+Vuelve a ver el comando cuando quieras con `brevikey server command` o, en la app de escritorio,
+en el botón **Servidor MCP** de la barra lateral (con «Copiar comando»).
+
+**¿URL fija o temporal?**
+
+- **Sin dominio** (lo de arriba): `server on` abre un Quick Tunnel de Cloudflare, sin cuenta ni
+  configuración. La URL (`*.trycloudflare.com`) **cambia cada vez que se enciende el servidor**,
+  y hay que volver a pegar el comando en las máquinas remotas. Cloudflare no da garantías de
+  disponibilidad para estos túneles y limita cuántos se crean seguidos desde una misma IP.
+- **Con dominio en Cloudflare** (recomendado): ejecuta una vez
+  `brevikey setup --hostname keys.tu-dominio.com`. Desde entonces la URL es **fija y única** para
+  ese servidor, y queda protegida además con Cloudflare Access.
+
+El comando solo cambia si cambia la URL o si revocas el token `servidor`.
+Para atenderlo solo en local, sin túnel: `BREVIKEY_NO_TUNNEL=1 brevikey server on`.
 
 ## Instalación guiada (recomendada)
 

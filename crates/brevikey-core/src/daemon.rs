@@ -78,6 +78,24 @@ impl Connection {
         }
     }
 
+    /// Aviso para el usuario si la URL no es fija o no sirve desde otras máquinas.
+    pub fn warning(&self) -> Option<&'static str> {
+        if !self.public {
+            Some(
+                "sin URL pública, solo sirve en esta máquina (¿servidor apagado o encendido con \
+                 --no-tunnel?). Enciéndelo con `brevikey server on`.",
+            )
+        } else if crate::cloudflared::is_quick_url(&self.url) {
+            Some(
+                "esta URL es temporal (Quick Tunnel): cambia cada vez que se enciende el servidor y \
+                 habrá que volver a agregar el MCP. Para una URL fija configura tu dominio con \
+                 `brevikey setup --hostname keys.tu-dominio.com`.",
+            )
+        } else {
+            None
+        }
+    }
+
     /// Comando para Claude Code en la máquina remota.
     pub fn claude_command(&self) -> String {
         let flags: String = self
@@ -118,8 +136,11 @@ pub fn connection(
         (None, Some(c)) => c.public_url(),
         (None, None) => format!("http://127.0.0.1:{port}"),
     };
-    let cf = cloud.and_then(|c| c.cf_access());
-    Connection::new(&base, token, cf.filter(|_| !is_local(&base)))
+    // Las cabeceras de Access solo aplican al dominio configurado.
+    let cf = cloud
+        .filter(|c| c.public_url() == base)
+        .and_then(|c| c.cf_access());
+    Connection::new(&base, token, cf)
 }
 
 /// [`connection`] leyendo token y configuración de la bóveda y el servidor encendido.

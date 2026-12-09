@@ -124,8 +124,9 @@ enum Cmd {
         /// Acepta peticiones con cabecera Origin (clientes MCP en navegador).
         #[arg(long)]
         allow_browser_origins: bool,
-        /// No levantar Cloudflare Tunnel aunque esté configurado.
-        #[arg(long)]
+        /// No levantar ningún túnel: ni el de `brevikey setup` ni el Quick Tunnel (solo local).
+        /// También vale para `server on` con BREVIKEY_NO_TUNNEL=1.
+        #[arg(long, env = "BREVIKEY_NO_TUNNEL", value_parser = clap::builder::FalseyValueParser::new())]
         no_tunnel: bool,
         /// Minutos entre respaldos automáticos (solo si hubo cambios y hay respaldo
         /// configurado). 0 los desactiva.
@@ -609,7 +610,20 @@ fn run() -> Result<()> {
                 (false, Some(cloud)) => {
                     (Some(setup::start_tunnel(&cloud)?), Some(cloud.public_url()))
                 }
-                _ => (None, None),
+                // Sin dominio: Quick Tunnel. Si falla, el servidor sigue disponible en local.
+                (false, None) => {
+                    let local = format!("http://127.0.0.1:{port}");
+                    match setup::start_quick_tunnel(&local) {
+                        Ok((t, url)) => (Some(t), Some(url)),
+                        Err(e) => {
+                            eprintln!(
+                                "Aviso: sin túnel público ({e:#}); solo se atiende en local."
+                            );
+                            (None, None)
+                        }
+                    }
+                }
+                (true, _) => (None, None),
             };
             let state = server::AppState {
                 handler: mcp::McpHandler::new(v),
@@ -725,7 +739,10 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
                 None => start_server(path, &pw)?,
             };
             let conn = daemon::connection(&token, cloud.as_ref(), Some(&info));
-            let restart = cloud.is_some() && info.public_url.is_none();
+            // Con dominio configurado, el servidor debe estar usando su URL fija.
+            let restart = cloud
+                .as_ref()
+                .is_some_and(|c| info.public_url.as_deref() != Some(c.public_url().as_str()));
             if j {
                 print_json(&json!({
                     "running": true,
@@ -741,7 +758,7 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
             println!("Servidor MCP encendido (pid {}).", info.pid);
             if restart {
                 println!(
-                    "\nAviso: se encendió antes de configurar la URL pública. Para activarla:\n  \
+                    "\nAviso: se encendió antes de configurar tu dominio. Para usar la URL fija:\n  \
                      brevikey server off && brevikey server on"
                 );
             }
