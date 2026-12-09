@@ -1,64 +1,64 @@
 ---
 name: brevikey
-description: Guardar, buscar, leer, editar, copiar o eliminar variables privadas cifradas (claves de API, contraseñas, tokens, usuarios, IDs) en BreviKey mediante su CLI o su servidor MCP. Úsala cuando el usuario mencione BreviKey o necesites un secreto o credencial que podría estar guardado ahí.
+description: Store, search, read, edit, copy or delete encrypted secrets (API keys, passwords, tokens, usernames, IDs) in BreviKey through its CLI or its MCP server. Use it when the user mentions BreviKey or you need a secret or credential that might be stored there.
 ---
 
 # BreviKey
 
-BreviKey guarda variables privadas cifradas (hasta 200 caracteres), cada una con un **nombre** único (p. ej. `OPENAI_API_KEY`)
-y una **descripción** de lo que es. Hay dos formas de usarlo:
+BreviKey stores encrypted secrets (up to 200 characters), each with a unique **name** (e.g. `OPENAI_API_KEY`)
+and a **description** of what it is. There are two ways to use it:
 
-1. **MCP** (preferida si el servidor `brevikey` está conectado): herramientas
-   `list_secrets`, `get_secret`, `add_secret`, `update_secret`, `delete_secret`. Es la única
-   vía en máquinas remotas, que no tienen BreviKey instalado.
-2. **CLI** `brevikey`, solo en la máquina servidor (donde está la bóveda).
+1. **MCP** (preferred if the `brevikey` server is connected): the tools
+   `list_secrets`, `get_secret`, `add_secret`, `update_secret`, `delete_secret`. It's the only
+   option on remote machines, which don't have BreviKey installed.
+2. **CLI** `brevikey`, only on the server machine (where the vault lives).
 
-## Reglas
+## Rules
 
-- Primero descubre qué hay con `list_secrets` / `brevikey --json list [filtro]`: devuelve
-  nombre y descripción **sin** valores. Lee solo el valor que necesites.
-- No muestres valores secretos en tus respuestas ni los escribas en archivos, logs o commits
-  salvo que el usuario lo pida explícitamente. Úsalos directamente (p. ej. como variable de entorno).
-- Al guardar algo nuevo, escribe siempre una descripción clara: qué es, de qué servicio y para qué.
-- Pide confirmación antes de eliminar o sobrescribir un valor existente.
-- Si una herramienta responde "solo lectura", el token del agente no permite escribir: díselo al usuario.
+- First find out what's there with `list_secrets` / `brevikey --json list [filter]`: it returns
+  name and description **without** values. Read only the value you need.
+- Don't show secret values in your replies or write them to files, logs or commits
+  unless the user explicitly asks. Use them directly (e.g. as an environment variable).
+- When storing something new, always write a clear description: what it is, which service, and what for.
+- Ask for confirmation before deleting or overwriting an existing value.
+- If a tool replies "read-only", the agent's token can't write: tell the user.
 
 ## MCP
 
-| Herramienta     | Argumentos                                         | Notas                         |
+| Tool            | Arguments                                          | Notes                         |
 |-----------------|----------------------------------------------------|-------------------------------|
-| `list_secrets`  | `query?`                                           | Sin valores                   |
-| `get_secret`    | `name` (nombre o id)                               | Devuelve `value`              |
-| `add_secret`    | `name`, `value` (≤ 200 caracteres), `description?` | Requiere token de escritura   |
-| `update_secret` | `name`, `new_name?`, `description?`, `value?` (≤ 200) | Requiere token de escritura |
-| `delete_secret` | `name`                                             | Requiere token de escritura   |
+| `list_secrets`  | `query?`                                           | No values                     |
+| `get_secret`    | `name` (name or id)                                | Returns `value`               |
+| `add_secret`    | `name`, `value` (≤ 200 characters), `description?` | Requires a write token        |
+| `update_secret` | `name`, `new_name?`, `description?`, `value?` (≤ 200) | Requires a write token     |
+| `delete_secret` | `name`                                             | Requires a write token        |
 
-Copiar al portapapeles no existe por MCP (el portapapeles sería el del servidor); usa el valor directamente.
+There's no copy-to-clipboard over MCP (it would be the server's clipboard); use the value directly.
 
 ## CLI
 
-La contraseña maestra se lee de `BREVIKEY_PASSWORD` (o se pide en la terminal).
-Usa siempre `--json` para obtener salida estructurada; los errores salen como
-`{"ok": false, "error": "..."}` con código de salida 1.
+The master password is read from `BREVIKEY_PASSWORD` (or prompted for in the terminal).
+Always use `--json` for structured output; errors come out as
+`{"ok": false, "error": "..."}` with exit code 1.
 
 ```bash
-brevikey --json list                      # todos (sin valores)
-brevikey --json list stripe               # filtra por nombre/descripción
-brevikey get OPENAI_API_KEY               # imprime solo el valor (ideal para $(...))
-brevikey --json show OPENAI_API_KEY       # valor + descripción + fechas
-printf '%s' "$VALOR" | brevikey add NOMBRE -d "Descripción" --stdin
-brevikey edit NOMBRE -d "Nueva descripción"
-printf '%s' "$NUEVO" | brevikey edit NOMBRE --stdin
-brevikey edit NOMBRE --new-name OTRO_NOMBRE
-brevikey rm NOMBRE --yes
-brevikey copy NOMBRE --clear-after 30     # portapapeles local
+brevikey --json list                      # all (no values)
+brevikey --json list stripe               # filter by name/description
+brevikey get OPENAI_API_KEY               # prints only the value (ideal for $(...))
+brevikey --json show OPENAI_API_KEY       # value + description + dates
+printf '%s' "$VALUE" | brevikey add NAME -d "Description" --stdin
+brevikey edit NAME -d "New description"
+printf '%s' "$NEW" | brevikey edit NAME --stdin
+brevikey edit NAME --new-name OTHER_NAME
+brevikey rm NAME --yes
+brevikey copy NAME --clear-after 30       # local clipboard
 ```
 
-Usar un secreto sin exponerlo:
+Using a secret without exposing it:
 
 ```bash
 OPENAI_API_KEY="$(brevikey get OPENAI_API_KEY)" python script.py
 ```
 
-Pasa los valores por `--stdin` en lugar de `--value` para que no queden en el historial
-de la shell ni en la lista de procesos.
+Pass values through `--stdin` instead of `--value` so they don't end up in the shell history
+or the process list.

@@ -2,11 +2,11 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-/// Un texto cifrado con su descripción.
+/// An encrypted text with its description.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Entry {
     pub id: String,
-    /// Identificador legible y único, p. ej. `OPENAI_API_KEY`.
+    /// Unique, human-readable identifier, e.g. `OPENAI_API_KEY`.
     pub name: String,
     pub description: String,
     pub value: String,
@@ -20,7 +20,7 @@ impl std::fmt::Debug for Entry {
             .field("id", &self.id)
             .field("name", &self.name)
             .field("description", &self.description)
-            .field("value", &"<oculto>")
+            .field("value", &"<hidden>")
             .finish()
     }
 }
@@ -31,7 +31,7 @@ impl Drop for Entry {
     }
 }
 
-/// Vista de un secreto sin su valor (para listados).
+/// A secret without its value (for listings).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct EntrySummary {
     pub id: String,
@@ -70,9 +70,9 @@ pub struct EntryUpdate {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
-    /// Puede listar y leer.
+    /// Can list and read.
     Read,
-    /// Puede además crear, editar y eliminar.
+    /// Can also create, edit and delete.
     ReadWrite,
 }
 
@@ -88,7 +88,7 @@ impl std::str::FromStr for Scope {
         match s {
             "read" | "ro" => Ok(Scope::Read),
             "read_write" | "read-write" | "rw" => Ok(Scope::ReadWrite),
-            _ => Err(format!("scope inválido '{s}' (usa read o read-write)")),
+            _ => Err(format!("invalid scope '{s}' (use read or read-write)")),
         }
     }
 }
@@ -102,7 +102,7 @@ impl std::fmt::Display for Scope {
     }
 }
 
-/// Token de acceso para agentes. Solo se guarda el hash SHA-256.
+/// Access token for agents. Only its SHA-256 hash is stored.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct TokenRecord {
     pub id: String,
@@ -131,7 +131,7 @@ impl From<&TokenRecord> for TokenInfo {
     }
 }
 
-/// Proveedor de almacenamiento para respaldos.
+/// Storage provider for backups.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "provider", rename_all = "snake_case")]
 pub enum BackupConfig {
@@ -186,7 +186,7 @@ impl std::fmt::Debug for BackupConfig {
     }
 }
 
-/// Contenido en claro de la bóveda (solo vive en memoria).
+/// Plaintext vault contents (only ever kept in memory).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VaultData {
     #[serde(default)]
@@ -197,8 +197,8 @@ pub struct VaultData {
     pub backup: Option<BackupConfig>,
     #[serde(default)]
     pub cloud: Option<crate::cloudflare::CloudSetup>,
-    /// Token del servidor en claro (cifrado con el resto de la bóveda), para poder mostrar
-    /// siempre el mismo comando de conexión.
+    /// The server token in plaintext (encrypted along with the rest of the vault), so the
+    /// same connection command can always be shown.
     #[serde(default)]
     pub server_token: Option<String>,
 }

@@ -1,5 +1,5 @@
-//! Transportes MCP: HTTP ("streamable HTTP" con respuestas JSON) para agentes
-//! en otras máquinas, y stdio para agentes locales.
+//! MCP transports: HTTP ("streamable HTTP" with JSON responses) for agents on
+//! other machines, and stdio for local agents.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -21,8 +21,8 @@ use crate::mcp::McpHandler;
 #[derive(Clone)]
 pub struct AppState {
     pub handler: McpHandler,
-    /// Si es `false`, se rechaza cualquier petición con cabecera `Origin`
-    /// (protección contra DNS rebinding desde navegadores).
+    /// If `false`, any request with an `Origin` header is rejected
+    /// (protection against DNS rebinding from browsers).
     pub allow_browser_origins: bool,
 }
 
@@ -36,7 +36,7 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/health",
-            // `instance` permite a `brevikey server status` y a la GUI confirmar que es este proceso.
+            // `instance` lets `brevikey server status` and the GUI confirm it's this process.
             get(|| async {
                 Json(json!({"ok": true, "name": "brevikey", "instance": brevikey_core::daemon::instance_id()}))
             }),
@@ -67,9 +67,7 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
         })
         .map(|s| s.trim().to_string());
     let Some(token) = token else {
-        return Err(unauthorized(
-            "falta la cabecera Authorization: Bearer <token>",
-        ));
+        return Err(unauthorized("missing Authorization header: Bearer <token>"));
     };
     let vault = state.handler.vault.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -81,9 +79,9 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
     match res {
         Ok(Some(info)) => Ok(info.scope),
         Ok(None) => {
-            // Frena intentos de fuerza bruta.
+            // Slows down brute-force attempts.
             tokio::time::sleep(Duration::from_millis(500)).await;
-            Err(unauthorized("token inválido"))
+            Err(unauthorized("invalid token"))
         }
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()),
     }
@@ -93,7 +91,7 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     if headers.contains_key(header::ORIGIN) && !state.allow_browser_origins {
         return (
             StatusCode::FORBIDDEN,
-            Json(json!({"error": "origen no permitido"})),
+            Json(json!({"error": "origin not allowed"})),
         )
             .into_response();
     }
@@ -106,7 +104,7 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("JSON inválido: {e}")}})),
+                Json(json!({"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":format!("invalid JSON: {e}")}})),
             )
                 .into_response()
         }
@@ -120,23 +118,23 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
     }
 }
 
-/// Atiende en `listener`, ya abierto (así el túnel se crea solo si el puerto estaba libre).
+/// Serves on `listener`, already open (so the tunnel is only created if the port was free).
 pub async fn serve_http(state: AppState, listener: tokio::net::TcpListener) -> anyhow::Result<()> {
     eprintln!(
-        "BreviKey MCP escuchando en http://{}/mcp",
+        "BreviKey MCP listening on http://{}/mcp",
         listener.local_addr()?
     );
     axum::serve(listener, router(state))
         .with_graceful_shutdown(async {
             shutdown_signal().await;
-            eprintln!("\ncerrando servidor…");
+            eprintln!("\nshutting down server…");
         })
         .await?;
     Ok(())
 }
 
-/// Espera Ctrl+C o SIGTERM (lo que envía la GUI o systemd al detener el servidor),
-/// así el túnel de cloudflared se cierra con él.
+/// Waits for Ctrl+C or SIGTERM (what the GUI or systemd sends to stop the server),
+/// so the cloudflared tunnel closes with it.
 async fn shutdown_signal() {
     #[cfg(unix)]
     {
@@ -159,10 +157,10 @@ async fn shutdown_signal() {
     }
 }
 
-/// Sube un respaldo cada `every` si la bóveda cambió desde el último. Los
-/// errores se avisan y se reintenta en la siguiente vuelta.
+/// Uploads a backup every `every` if the vault changed since the last one.
+/// Errors are reported and retried on the next round.
 pub async fn auto_backup(vault: Arc<Mutex<Vault>>, every: Duration) {
-    // Se parte del estado al arrancar: reiniciar el servidor no sube un respaldo idéntico.
+    // Start from the state at launch: restarting the server doesn't upload an identical backup.
     let mut last = {
         let v = vault.clone();
         tokio::task::spawn_blocking(move || v.lock().ok()?.encrypted_bytes().ok())
@@ -178,17 +176,17 @@ pub async fn auto_backup(vault: Arc<Mutex<Vault>>, every: Duration) {
         let res = tokio::task::spawn_blocking(move || backup_if_changed(&vault, prev)).await;
         if let Ok((bytes, res)) = res {
             match res {
-                Ok(Some(key)) => eprintln!("respaldo automático subido: {key}"),
+                Ok(Some(key)) => eprintln!("automatic backup uploaded: {key}"),
                 Ok(None) => {}
-                Err(e) => eprintln!("respaldo automático falló: {e}"),
+                Err(e) => eprintln!("automatic backup failed: {e}"),
             }
             last = bytes;
         }
     }
 }
 
-/// Devuelve los bytes actuales (para comparar la próxima vez) y la clave subida,
-/// o `None` si no hay respaldo configurado o no hubo cambios.
+/// Returns the current bytes (to compare next time) and the uploaded key,
+/// or `None` if no backup is configured or nothing changed.
 fn backup_if_changed(
     vault: &Mutex<Vault>,
     prev: Option<Vec<u8>>,
@@ -216,8 +214,8 @@ fn backup_if_changed(
     }
 }
 
-/// MCP por stdio: un mensaje JSON por línea. Tiene permisos completos porque
-/// lo lanza el propio usuario en su máquina.
+/// MCP over stdio: one JSON message per line. It has full permissions because
+/// the user launches it themselves on their own machine.
 pub async fn serve_stdio(handler: McpHandler) -> anyhow::Result<()> {
     let mut lines = BufReader::new(tokio::io::stdin()).lines();
     let mut out = tokio::io::stdout();
@@ -301,7 +299,7 @@ mod tests {
         };
         vault.lock().unwrap().set_backup_config(Some(cfg)).unwrap();
         let current = vault.lock().unwrap().encrypted_bytes().unwrap();
-        // Sin cambios no sube nada (y por eso no toca la red).
+        // With no changes nothing is uploaded (so the network isn't touched).
         let (bytes, r) = backup_if_changed(&vault, Some(current.clone()));
         assert_eq!(bytes, Some(current));
         assert!(matches!(r, Ok(None)));
@@ -332,12 +330,12 @@ mod tests {
         );
         let t = std::time::Instant::now();
         assert_eq!(
-            send(&app, Some("bk_malo"), false, list.clone()).await.0,
+            send(&app, Some("bk_bad"), false, list.clone()).await.0,
             StatusCode::UNAUTHORIZED
         );
         assert!(
             t.elapsed() >= Duration::from_millis(500),
-            "sin retardo ante token inválido"
+            "no delay on invalid token"
         );
         assert_eq!(
             send(&app, Some(&rw), true, list.clone()).await.0,
@@ -356,12 +354,9 @@ mod tests {
             StatusCode::ACCEPTED
         );
 
-        let add = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_secret","arguments":{"name":"DB","value":"valor-db"}}});
+        let add = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"add_secret","arguments":{"name":"DB","value":"db-value"}}});
         let (_, b) = send(&app, Some(&ro), false, add.clone()).await;
-        assert_eq!(
-            b["result"]["isError"], true,
-            "un token de lectura no debe escribir"
-        );
+        assert_eq!(b["result"]["isError"], true, "a read token must not write");
         let (_, b) = send(&app, Some(&rw), false, add).await;
         assert_eq!(b["result"]["isError"], false);
 
@@ -370,7 +365,7 @@ mod tests {
         assert_eq!(b["result"]["isError"], false);
         let got: Value =
             serde_json::from_str(b["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(got["value"], "valor-db");
+        assert_eq!(got["value"], "db-value");
 
         vault.lock().unwrap().revoke_token("rw").unwrap();
         assert_eq!(
@@ -378,7 +373,7 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
 
-        // Con --allow-browser-origins se acepta Origin.
+        // With --allow-browser-origins, Origin is accepted.
         let open = router(AppState {
             handler,
             allow_browser_origins: true,

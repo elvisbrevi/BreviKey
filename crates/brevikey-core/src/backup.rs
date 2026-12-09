@@ -1,7 +1,7 @@
-//! Respaldos en almacenamiento en la nube.
+//! Backups to cloud storage.
 //!
-//! Se sube el archivo de la bóveda **ya cifrado**; el proveedor nunca ve los
-//! datos en claro. Se soportan Cloudflare R2 y AWS S3 (misma API).
+//! The vault file is uploaded **already encrypted**; the provider never sees
+//! plaintext data. Cloudflare R2 and AWS S3 (same API) are supported.
 
 use std::time::Duration;
 
@@ -21,7 +21,7 @@ pub struct BackupObject {
     pub last_modified: Option<String>,
 }
 
-/// Proveedores que muestra la interfaz.
+/// Providers shown in the UI.
 pub const PROVIDERS: &[(&str, &str, bool)] = &[
     ("cloudflare_r2", "Cloudflare R2", true),
     ("aws_s3", "AWS S3", true),
@@ -72,7 +72,7 @@ impl BackupClient {
                     secret_access_key,
                     prefix,
                 ),
-                // Los buckets con puntos rompen el certificado en estilo virtual-host.
+                // Buckets with dots break the certificate in virtual-host style.
                 Err(_) => (
                     format!("https://s3.{region}.amazonaws.com"),
                     if bucket.contains('.') {
@@ -106,7 +106,7 @@ impl BackupClient {
         crate::http_agent(Duration::from_secs(120), true)
     }
 
-    /// Sube una copia con marca de tiempo y actualiza `latest.bkv`.
+    /// Uploads a timestamped copy and updates `latest.bkv`.
     pub fn upload(&self, bytes: &[u8]) -> Result<String> {
         let ts = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
         let key = format!("{}vault-{ts}.bkv", self.prefix);
@@ -152,7 +152,7 @@ impl BackupClient {
         Ok(out)
     }
 
-    /// Descarga un respaldo. Con `None` descarga el más reciente.
+    /// Downloads a backup. With `None`, downloads the most recent one.
     pub fn download(&self, key: Option<&str>) -> Result<Vec<u8>> {
         let key = match key {
             Some(k) if k.contains('/') || self.prefix.is_empty() => k.to_string(),

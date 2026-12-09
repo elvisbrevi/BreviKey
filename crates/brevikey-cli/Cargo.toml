@@ -1,6 +1,6 @@
 [package]
 name = "brevikey"
-description = "Bóveda de variables privadas cifradas para humanos y agentes de IA: CLI y servidor MCP"
+description = "Encrypted secrets vault for humans and AI agents: CLI and MCP server"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "brevikey-gui"
-description = "Interfaz de escritorio de BreviKey (gpui)"
+description = "BreviKey desktop GUI (gpui)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,12 +1,12 @@
 <!doctype html>
-<html lang="es">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>BreviKey — Tus secretos, para tus agentes de IA</title>
-<meta name="description" content="Bóveda cifrada en tu servidor. Tus agentes de IA la usan desde cualquier máquina agregando un MCP: nada que instalar.">
-<meta property="og:title" content="BreviKey — Tus secretos, para tus agentes de IA">
-<meta property="og:description" content="Bóveda cifrada en tu servidor. Tus agentes la usan desde cualquier máquina con un solo comando.">
+<title>BreviKey — Your secrets, for your AI agents</title>
+<meta name="description" content="An encrypted vault on your server. Your AI agents use it from any machine by adding one MCP server: nothing to install.">
+<meta property="og:title" content="BreviKey — Your secrets, for your AI agents">
+<meta property="og:description" content="An encrypted vault on your server. Your agents use it from any machine with a single command.">
 <meta property="og:image" content="https://brevikey.elvisbrevi.cl/poster.jpg">
 <meta property="og:type" content="website">
 <meta name="twitter:card" content="summary_large_image">
@@ -68,9 +68,9 @@
   <header>
     <a class="logo" href="/">🔐 BreviKey</a>
     <nav>
-      <a href="#como">Cómo funciona</a>
-      <a href="#por-que">Por qué</a>
-      <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIA.md">Guía</a>
+      <a href="#how">How it works</a>
+      <a href="#why">Why</a>
+      <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIDE.md">Guide</a>
       <a class="gh" href="https://github.com/elvisbrevi/BreviKey">GitHub</a>
     </nav>
   </header>
@@ -78,95 +78,95 @@
 
 <div class="hero">
   <div class="wrap">
-    <span class="tag">Código abierto · Rust · MCP</span>
-    <h1>Tus secretos,<br><span>para tus agentes de IA</span></h1>
-    <p class="lead">Una bóveda cifrada en tu servidor. Tus agentes la usan desde cualquier máquina con un solo comando, sin instalar nada.</p>
+    <span class="tag">Open source · Rust · MCP</span>
+    <h1>Your secrets,<br><span>for your AI agents</span></h1>
+    <p class="lead">An encrypted vault on your server. Your agents use it from any machine with a single command, with nothing to install.</p>
     <div class="cta">
-      <a class="btn primary" href="#como">Empezar</a>
-      <a class="btn" href="https://github.com/elvisbrevi/BreviKey/releases">Descargar la app</a>
+      <a class="btn primary" href="#how">Get started</a>
+      <a class="btn" href="https://github.com/elvisbrevi/BreviKey/releases">Download the app</a>
     </div>
     <div class="video">
-      <video id="trailer" src="/trailer.mp4" poster="/poster.jpg" controls muted loop playsinline preload="none" aria-label="Trailer de BreviKey"></video>
+      <video id="trailer" src="/trailer.mp4" poster="/poster.jpg" controls muted loop playsinline preload="none" aria-label="BreviKey trailer"></video>
     </div>
   </div>
 </div>
 
 <div class="wrap">
-  <section id="como">
-    <h2>Funciona en 30 segundos</h2>
-    <p class="sub">Instalas en un servidor. En las demás máquinas solo agregas un MCP.</p>
+  <section id="how">
+    <h2>Up and running in 30 seconds</h2>
+    <p class="sub">Install it on one server. Everywhere else, just add an MCP server.</p>
     <div class="steps">
       <div class="step">
-        <h3><span class="num">1</span>En el servidor</h3>
-<pre><button class="copy">Copiar</button>cargo install --locked brevikey
+        <h3><span class="num">1</span>On the server</h3>
+<pre><button class="copy">Copy</button>cargo install --locked brevikey
 brevikey init
 brevikey server on</pre>
       </div>
       <div class="step">
-        <h3><span class="num">2</span>En cada máquina remota</h3>
-<pre><span class="c"># pega el comando que te dio server on</span>
+        <h3><span class="num">2</span>On each remote machine</h3>
+<pre><span class="c"># paste the command printed by server on</span>
 claude mcp add --transport http brevikey \
   https://…/mcp --header "Authorization: Bearer bk_…"</pre>
       </div>
       <div class="step">
-        <h3><span class="num">3</span>Pide sin pegar claves</h3>
-<pre><span class="c">&gt; Despliega con la clave de Stripe</span>
+        <h3><span class="num">3</span>Ask without pasting keys</h3>
+<pre><span class="c">&gt; Deploy with the Stripe key</span>
 ● brevikey - get_secret("STRIPE_SECRET_KEY")
-● Listo. Nunca pasó por el chat.</pre>
+● Done. It never touched the chat.</pre>
       </div>
     </div>
   </section>
 
-  <section id="por-que">
-    <h2>Por qué BreviKey</h2>
-    <p class="sub">Hecho para que los agentes usen tus credenciales sin que las repartas por todos lados.</p>
+  <section id="why">
+    <h2>Why BreviKey</h2>
+    <p class="sub">Built so agents can use your credentials without you scattering them everywhere.</p>
     <div class="grid">
-      <div class="feat"><b>Cero instalación en los remotos</b><p>Claude Code, Cursor, Claude Desktop o cualquier cliente MCP por HTTP.</p></div>
-      <div class="feat"><b>Cifrado de verdad</b><p>Argon2id y XChaCha20-Poly1305 en un solo archivo. Los respaldos suben ya cifrados.</p></div>
-      <div class="feat"><b>Cualquier dato privado</b><p>Claves, tokens, usuarios, IDs. Cada uno con una descripción para que el agente elija bien.</p></div>
-      <div class="feat"><b>URL fija con tu dominio</b><p>O temporal sin configurar nada, con Cloudflare Quick Tunnel.</p></div>
-      <div class="feat"><b>CLI y app de escritorio</b><p>Enciende el servidor y copia el comando desde ambas. Modo claro y oscuro.</p></div>
-      <div class="feat"><b>Respaldos automáticos</b><p>En Cloudflare R2 o AWS S3, solo cuando la bóveda cambia.</p></div>
+      <div class="feat"><b>Zero install on remote machines</b><p>Claude Code, Cursor, Claude Desktop or any HTTP MCP client.</p></div>
+      <div class="feat"><b>Real encryption</b><p>Argon2id and XChaCha20-Poly1305 in a single file. Backups are encrypted before they leave.</p></div>
+      <div class="feat"><b>Any private value</b><p>Keys, tokens, usernames, IDs. Each with a description so the agent picks the right one.</p></div>
+      <div class="feat"><b>Fixed URL on your domain</b><p>Or a temporary one with zero setup, via Cloudflare Quick Tunnel.</p></div>
+      <div class="feat"><b>CLI and desktop app</b><p>Turn the server on and copy the command from either. Light and dark mode.</p></div>
+      <div class="feat"><b>Automatic backups</b><p>To Cloudflare R2 or AWS S3, only when the vault changes.</p></div>
     </div>
   </section>
 
   <section>
-    <h2>La app de escritorio</h2>
-    <p class="sub">Linux, macOS y Windows. Sigue el tema de tu sistema.</p>
+    <h2>The desktop app</h2>
+    <p class="sub">Linux, macOS and Windows. Follows your system theme.</p>
     <div class="shots">
-      <img src="/gui-detalle.png" alt="BreviKey en modo claro" loading="lazy">
-      <img src="/gui-oscuro.png" alt="BreviKey en modo oscuro" loading="lazy">
+      <img src="/gui-detalle.png" alt="BreviKey in light mode" loading="lazy">
+      <img src="/gui-oscuro.png" alt="BreviKey in dark mode" loading="lazy">
     </div>
   </section>
 
   <section>
-    <h2>¿URL fija? Agrega tu dominio una vez</h2>
-    <p class="sub">Sin dominio la URL cambia en cada encendido. Con un dominio en Cloudflare es fija y queda protegida con Cloudflare Access.</p>
-<pre><button class="copy">Copiar</button>brevikey setup --hostname keys.tu-dominio.com</pre>
+    <h2>Want a fixed URL? Add your domain once</h2>
+    <p class="sub">Without a domain, the URL changes every time the server starts. With a domain on Cloudflare it stays fixed and is protected by Cloudflare Access.</p>
+<pre><button class="copy">Copy</button>brevikey setup --hostname keys.your-domain.com</pre>
   </section>
 
   <footer>
-    <span>BreviKey · MIT · por <a href="https://github.com/elvisbrevi">Elvis Brevi</a></span>
-    <span><a href="https://crates.io/crates/brevikey">crates.io</a> · <a href="https://github.com/elvisbrevi/BreviKey">GitHub</a> · <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIA.md">Guía</a></span>
+    <span>BreviKey · MIT · by <a href="https://github.com/elvisbrevi">Elvis Brevi</a></span>
+    <span><a href="https://crates.io/crates/brevikey">crates.io</a> · <a href="https://github.com/elvisbrevi/BreviKey">GitHub</a> · <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIDE.md">Guide</a></span>
   </footer>
 </div>
 
 <script>
-  // Autoplay solo si no se pidió ahorrar datos ni menos movimiento.
+  // Autoplay only if the user did not ask to save data or reduce motion.
   const v = document.getElementById("trailer");
   const save = navigator.connection && navigator.connection.saveData;
   if (!save && !matchMedia("(prefers-reduced-motion: reduce)").matches) v.play().catch(() => {});
   for (const b of document.querySelectorAll(".copy")) {
     b.addEventListener("click", async () => {
-      const text = b.parentElement.innerText.replace(/^Copiar\n?/, "").replace(/^¡Copiado!\n?/, "");
+      const text = b.parentElement.innerText.replace(/^Copy\n?/, "").replace(/^Copied!\n?/, "");
       try {
         await navigator.clipboard.writeText(text.trim());
-        b.textContent = "¡Copiado!";
+        b.textContent = "Copied!";
       } catch {
         getSelection().selectAllChildren(b.parentElement);
         b.textContent = "Ctrl+C";
       }
-      setTimeout(() => (b.textContent = "Copiar"), 1500);
+      setTimeout(() => (b.textContent = "Copy"), 1500);
     });
   }
 </script>

@@ -1,5 +1,5 @@
-//! Implementación mínima del protocolo MCP (JSON-RPC 2.0) con herramientas
-//! para gestionar los secretos. La comparten el transporte HTTP y el stdio.
+//! Minimal implementation of the MCP protocol (JSON-RPC 2.0) with tools to
+//! manage secrets. Shared by the HTTP and stdio transports.
 
 use std::sync::{Arc, Mutex};
 
@@ -8,12 +8,12 @@ use serde_json::{json, Value};
 
 pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
-const INSTRUCTIONS: &str = "BreviKey guarda variables privadas cifradas (claves de API, contraseñas, \
-tokens, usuarios, IDs; hasta 200 caracteres) con una descripción. Trátalas siempre como secretos. \
-No necesitas instalar nada: todo se hace con estas herramientas. Usa list_secrets para descubrir qué hay (no devuelve valores), \
-get_secret para leer el valor de uno concreto, y add_secret/update_secret/delete_secret para \
-modificarlos si tu token lo permite. No repitas valores secretos en tus respuestas salvo que el \
-usuario lo pida.";
+const INSTRUCTIONS: &str = "BreviKey stores encrypted private values (API keys, passwords, \
+tokens, usernames, IDs; up to 200 characters) with a description. Always treat them as secrets. \
+You don't need to install anything: everything is done with these tools. Use list_secrets to see what's there (it returns no values), \
+get_secret to read the value of a specific one, and add_secret/update_secret/delete_secret to \
+change them if your token allows it. Don't repeat secret values in your replies unless the \
+user asks for it.";
 
 #[derive(Clone)]
 pub struct McpHandler {
@@ -36,19 +36,19 @@ fn tools(scope: Scope) -> Vec<Value> {
     let mut t = vec![
         json!({
             "name": "list_secrets",
-            "title": "Listar secretos",
-            "description": "Lista los secretos guardados (nombre, descripción, fechas) sin revelar sus valores. Acepta un filtro opcional por texto.",
+            "title": "List secrets",
+            "description": "Lists the stored secrets (name, description, dates) without revealing their values. Accepts an optional text filter.",
             "inputSchema": {"type": "object", "properties": {
-                "query": {"type": "string", "description": "Texto a buscar en nombre o descripción"}
+                "query": {"type": "string", "description": "Text to search for in the name or description"}
             }},
             "annotations": {"readOnlyHint": true}
         }),
         json!({
             "name": "get_secret",
-            "title": "Leer secreto",
-            "description": "Devuelve el valor descifrado y la descripción de un secreto por nombre o id.",
+            "title": "Get secret",
+            "description": "Returns the decrypted value and the description of a secret by name or id.",
             "inputSchema": {"type": "object", "properties": {
-                "name": {"type": "string", "description": "Nombre o id del secreto"}
+                "name": {"type": "string", "description": "Name or id of the secret"}
             }, "required": ["name"]},
             "annotations": {"readOnlyHint": true}
         }),
@@ -56,20 +56,20 @@ fn tools(scope: Scope) -> Vec<Value> {
     if scope.can_write() {
         t.push(json!({
             "name": "add_secret",
-            "title": "Agregar secreto",
-            "description": "Guarda un texto nuevo cifrado con su descripción. El nombre debe ser único.",
+            "title": "Add secret",
+            "description": "Stores a new encrypted text with its description. The name must be unique.",
             "inputSchema": {"type": "object", "properties": {
-                "name": {"type": "string", "description": "Identificador único, p. ej. OPENAI_API_KEY"},
-                "description": {"type": "string", "description": "Qué es este texto y para qué sirve"},
-                "value": {"type": "string", "maxLength": MAX_VALUE_CHARS, "description": format!("Texto a cifrar (hasta {MAX_VALUE_CHARS} caracteres)")}
+                "name": {"type": "string", "description": "Unique identifier, e.g. OPENAI_API_KEY"},
+                "description": {"type": "string", "description": "What this text is and what it's for"},
+                "value": {"type": "string", "maxLength": MAX_VALUE_CHARS, "description": format!("Text to encrypt (up to {MAX_VALUE_CHARS} characters)")}
             }, "required": ["name", "value"]}
         }));
         t.push(json!({
             "name": "update_secret",
-            "title": "Editar secreto",
-            "description": "Modifica el nombre, la descripción y/o el valor de un secreto existente.",
+            "title": "Update secret",
+            "description": "Changes the name, description and/or value of an existing secret.",
             "inputSchema": {"type": "object", "properties": {
-                "name": {"type": "string", "description": "Nombre o id actual"},
+                "name": {"type": "string", "description": "Current name or id"},
                 "new_name": {"type": "string"},
                 "description": {"type": "string"},
                 "value": {"type": "string", "maxLength": MAX_VALUE_CHARS}
@@ -78,10 +78,10 @@ fn tools(scope: Scope) -> Vec<Value> {
         }));
         t.push(json!({
             "name": "delete_secret",
-            "title": "Eliminar secreto",
-            "description": "Elimina un secreto de forma permanente.",
+            "title": "Delete secret",
+            "description": "Permanently deletes a secret.",
             "inputSchema": {"type": "object", "properties": {
-                "name": {"type": "string", "description": "Nombre o id"}
+                "name": {"type": "string", "description": "Name or id"}
             }, "required": ["name"]},
             "annotations": {"destructiveHint": true}
         }));
@@ -100,8 +100,8 @@ impl McpHandler {
         }
     }
 
-    /// Procesa un mensaje (o lote). Devuelve `None` si no hay respuesta
-    /// (notificaciones).
+    /// Handles a message (or batch). Returns `None` if there is no response
+    /// (notifications).
     pub fn handle(&self, msg: Value, scope: Scope) -> Option<Value> {
         if let Value::Array(items) = msg {
             let out: Vec<Value> = items
@@ -125,11 +125,11 @@ impl McpHandler {
             .unwrap_or_default()
             .to_string();
         let Some(id) = id else {
-            // Notificación (p. ej. notifications/initialized) o respuesta: sin respuesta.
+            // Notification (e.g. notifications/initialized) or response: no reply.
             return None;
         };
         if method.is_empty() {
-            return Some(rpc_error(&id, -32600, "solicitud inválida"));
+            return Some(rpc_error(&id, -32600, "invalid request"));
         }
         let params = msg.get("params").cloned().unwrap_or(Value::Null);
         Some(match method.as_str() {
@@ -168,20 +168,20 @@ impl McpHandler {
             }
             "resources/list" => rpc_result(&id, json!({"resources": []})),
             "prompts/list" => rpc_result(&id, json!({"prompts": []})),
-            _ => rpc_error(&id, -32601, format!("método no soportado: {method}")),
+            _ => rpc_error(&id, -32601, format!("method not supported: {method}")),
         })
     }
 
     fn call_tool(&self, name: &str, args: &Value, scope: Scope) -> Value {
         let writes = matches!(name, "add_secret" | "update_secret" | "delete_secret");
         if writes && !scope.can_write() {
-            return tool_text("este token es de solo lectura".into(), true);
+            return tool_text("this token is read-only".into(), true);
         }
         let mut v = match self.vault.lock() {
             Ok(v) => v,
             Err(p) => p.into_inner(),
         };
-        let need = |k: &str| arg_str(args, k).ok_or_else(|| format!("falta el argumento '{k}'"));
+        let need = |k: &str| arg_str(args, k).ok_or_else(|| format!("missing argument '{k}'"));
         let res: Result<Value, String> = (|| match name {
             "list_secrets" => {
                 let list = match arg_str(args, "query") {
@@ -225,7 +225,7 @@ impl McpHandler {
                 let e = v.remove(&need("name")?).map_err(|e| e.to_string())?;
                 Ok(json!({"ok": true, "deleted": e.name}))
             }
-            _ => Err(format!("herramienta desconocida: {name}")),
+            _ => Err(format!("unknown tool: {name}")),
         })();
         match res {
             Ok(val) => {

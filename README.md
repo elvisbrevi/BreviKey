@@ -1,75 +1,75 @@
 <h1 align="center">BreviKey</h1>
 
-<p align="center"><b>Tus secretos, para tus agentes de IA.</b><br>
-Una bóveda cifrada en tu servidor. Tus agentes la usan desde cualquier máquina con un solo comando.</p>
+<p align="center"><b>Your secrets, for your AI agents.</b><br>
+An encrypted vault on your server. Your agents use it from any machine with a single command.</p>
 
 <p align="center">
-  <a href="https://brevikey.elvisbrevi.cl">Sitio</a> ·
+  <a href="https://brevikey.elvisbrevi.cl">Website</a> ·
   <a href="https://crates.io/crates/brevikey">crates.io</a> ·
-  <a href="https://github.com/elvisbrevi/BreviKey/releases">Descargas</a> ·
-  <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIA.md">Guía completa</a>
+  <a href="https://github.com/elvisbrevi/BreviKey/releases">Downloads</a> ·
+  <a href="https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIDE.md">Full guide</a>
 </p>
 
 <p align="center">
-  <a href="https://brevikey.elvisbrevi.cl"><img src="https://raw.githubusercontent.com/elvisbrevi/BreviKey/main/docs/trailer.gif" alt="Trailer de BreviKey" width="720"></a>
+  <a href="https://brevikey.elvisbrevi.cl"><img src="https://raw.githubusercontent.com/elvisbrevi/BreviKey/main/docs/trailer.gif" alt="BreviKey trailer" width="720"></a>
 </p>
 
-## Empieza en 30 segundos
+## Get started in 30 seconds
 
-En el servidor:
+On the server:
 
 ```bash
 cargo install --locked brevikey
-brevikey init          # crea la bóveda cifrada
-brevikey server on     # enciende el servidor y te da el comando
+brevikey init          # creates the encrypted vault
+brevikey server on     # starts the server and gives you the command
 ```
 
-En cada máquina remota, pega el comando que te dio `server on`. Nada más que instalar:
+On each remote machine, paste the command `server on` gave you. Nothing else to install:
 
 ```bash
 claude mcp add --transport http brevikey https://…/mcp --header "Authorization: Bearer bk_…"
 ```
 
-Desde ese momento tus agentes piden lo que necesitan (`list_secrets`, `get_secret`…) y
-tú nunca vuelves a pegar una clave en un chat.
+From then on your agents ask for what they need (`list_secrets`, `get_secret`…) and
+you never paste a key into a chat again.
 
-## Por qué BreviKey
+## Why BreviKey
 
-- **Cero instalación en los remotos.** Solo se agrega el MCP; funciona con Claude Code, Cursor,
-  Claude Desktop o cualquier cliente MCP por HTTP.
-- **Cifrado de verdad.** Argon2id + XChaCha20-Poly1305 en un solo archivo. Los respaldos suben ya
-  cifrados.
-- **Cualquier dato privado.** Claves de API, tokens, usuarios, IDs… hasta 200 caracteres, cada uno
-  con una descripción para que el agente elija bien.
-- **URL fija con tu dominio**, o temporal sin configurar nada (Cloudflare Quick Tunnel).
-- **CLI y app de escritorio**: enciende o apaga el servidor y copia el comando desde ambas. Modo
-  claro y oscuro.
-- **Respaldos** automáticos en Cloudflare R2 o AWS S3.
+- **Zero install on remote machines.** Just add the MCP server; works with Claude Code, Cursor,
+  Claude Desktop or any HTTP MCP client.
+- **Real encryption.** Argon2id + XChaCha20-Poly1305 in a single file. Backups are encrypted
+  before they leave.
+- **Any private value.** API keys, tokens, usernames, IDs… up to 200 characters each, with a
+  description so the agent picks the right one.
+- **Fixed URL on your domain**, or a temporary one with zero setup (Cloudflare Quick Tunnel).
+- **CLI and desktop app**: turn the server on or off and copy the command from either. Light and
+  dark mode.
+- **Automatic backups** to Cloudflare R2 or AWS S3.
 
-## URL fija
+## Fixed URL
 
-Sin dominio, la URL cambia cada vez que enciendes el servidor. Con un dominio en Cloudflare es
-fija y queda protegida además con Cloudflare Access:
+Without a domain, the URL changes every time you start the server. With a domain on Cloudflare
+it stays fixed and is also protected by Cloudflare Access:
 
 ```bash
-brevikey setup --hostname keys.tu-dominio.com   # una sola vez
-brevikey server command                         # el comando, cuando lo necesites
+brevikey setup --hostname keys.your-domain.com   # once
+brevikey server command                          # the command, whenever you need it
 ```
 
-## App de escritorio
+## Desktop app
 
 ```bash
 cargo install --locked brevikey-gui
 ```
 
-En Linux necesita antes `sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
-libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev` (o equivalentes).
+On Linux it first needs `sudo apt install libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev
+libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev` (or equivalents).
 
-O descarga los binarios de Linux, macOS y Windows desde
+Or download the Linux, macOS and Windows binaries from
 [Releases](https://github.com/elvisbrevi/BreviKey/releases).
 
 ---
 
-Todo lo demás (respaldos, systemd, tokens por máquina, seguridad, desarrollo) está en la
-[guía completa](https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIA.md).
-Licencia [MIT](https://github.com/elvisbrevi/BreviKey/blob/main/LICENSE).
+Everything else (backups, systemd, per-machine tokens, security, development) is in the
+[full guide](https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIDE.md).
+[MIT](https://github.com/elvisbrevi/BreviKey/blob/main/LICENSE) license.

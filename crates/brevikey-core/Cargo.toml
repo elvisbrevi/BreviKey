@@ -1,6 +1,6 @@
 [package]
 name = "brevikey-core"
-description = "Núcleo de BreviKey: bóveda cifrada, tokens y respaldos"
+description = "BreviKey core: encrypted vault, tokens and backups"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

@@ -1,4 +1,4 @@
-//! Prueba `brevikey backup now/list/restore` contra un S3 simulado (R2 y AWS).
+//! Tests `brevikey backup now/list/restore` against a mock S3 (R2 and AWS).
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -57,14 +57,14 @@ fn run(home: &Path, endpoint: &str, args: &[&str]) -> String {
         .args(args)
         .env("BREVIKEY_HOME", home)
         .env_remove("BREVIKEY_VAULT")
-        .env("BREVIKEY_PASSWORD", "clave-de-prueba")
+        .env("BREVIKEY_PASSWORD", "test-password")
         .env("BREVIKEY_R2_ENDPOINT", endpoint)
         .env("BREVIKEY_S3_ENDPOINT", endpoint)
         .output()
         .unwrap();
     assert!(
         out.status.success(),
-        "brevikey {args:?} falló: {}{}",
+        "brevikey {args:?} failed: {}{}",
         String::from_utf8_lossy(&out.stdout),
         String::from_utf8_lossy(&out.stderr)
     );
@@ -87,9 +87,9 @@ async fn backup_now_list_restore() {
         let a = a.path();
         let creds = ["--access-key-id", "k", "--secret-access-key", "s"];
         run(a, &ep, &["init"]);
-        run(a, &ep, &["add", "K", "-v", "uno"]);
+        run(a, &ep, &["add", "K", "-v", "one"]);
 
-        // R2: respaldo, lista y restauración sobre la bóveda existente.
+        // R2: backup, list and restore over the existing vault.
         let r2 = [
             &[
                 "backup",
@@ -115,11 +115,11 @@ async fn backup_now_list_restore() {
             .collect();
         assert_eq!(keys.len(), 2, "{keys:?}");
         assert!(keys.contains(&"brevikey/latest.bkv"));
-        run(a, &ep, &["add", "K2", "-v", "dos"]);
+        run(a, &ep, &["add", "K2", "-v", "two"]);
         run(a, &ep, &["backup", "restore", "-y"]);
         assert!(!run(a, &ep, &["list"]).contains("K2"));
 
-        // AWS S3: respaldo y restauración en una máquina sin bóveda.
+        // AWS S3: backup and restore on a machine without a vault.
         let s3 = [
             &[
                 "backup",
@@ -151,7 +151,7 @@ async fn backup_now_list_restore() {
         ]
         .concat();
         run(b.path(), &ep, &restore);
-        assert_eq!(run(b.path(), &ep, &["get", "K"]), "uno");
+        assert_eq!(run(b.path(), &ep, &["get", "K"]), "one");
     })
     .await
     .unwrap();

@@ -1,4 +1,4 @@
-//! Localiza o descarga `cloudflared`, el conector de Cloudflare Tunnel.
+//! Finds or downloads `cloudflared`, the Cloudflare Tunnel connector.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -16,7 +16,7 @@ fn exe_name() -> &'static str {
     }
 }
 
-/// Ruta donde BreviKey guarda su propia copia de cloudflared.
+/// Where BreviKey keeps its own copy of cloudflared.
 pub fn managed_path() -> PathBuf {
     crate::paths::home_dir().join("bin").join(exe_name())
 }
@@ -29,7 +29,7 @@ fn works(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Busca cloudflared: primero la copia gestionada, luego el PATH.
+/// Looks for cloudflared: the managed copy first, then the PATH.
 pub fn find() -> Option<PathBuf> {
     let managed = managed_path();
     if managed.exists() && works(&managed) {
@@ -51,23 +51,23 @@ fn asset() -> Result<(&'static str, bool)> {
         ("windows", "x86_64") => ("cloudflared-windows-amd64.exe", false),
         (os, arch) => {
             return Err(Error::Cloud(format!(
-                "no hay descarga automática de cloudflared para {os}/{arch}; instálalo manualmente"
+                "no automatic cloudflared download for {os}/{arch}; install it manually"
             )))
         }
     };
     Ok(a)
 }
 
-/// Devuelve cloudflared, descargándolo si hace falta.
+/// Returns cloudflared, downloading it if needed.
 pub fn ensure() -> Result<PathBuf> {
     if let Some(p) = find() {
         return Ok(p);
     }
     let (name, tgz) = asset()?;
     let dest = managed_path();
-    std::fs::create_dir_all(dest.parent().expect("tiene padre"))?;
+    std::fs::create_dir_all(dest.parent().expect("has parent"))?;
     let agent = crate::http_agent(Duration::from_secs(300), true);
-    let dl_err = |e: ureq::Error| Error::Cloud(format!("descargando cloudflared: {e}"));
+    let dl_err = |e: ureq::Error| Error::Cloud(format!("downloading cloudflared: {e}"));
     let release = agent
         .get(LATEST)
         .call()
@@ -76,15 +76,19 @@ pub fn ensure() -> Result<PathBuf> {
         .read_to_string()
         .map_err(dl_err)?;
     let release: serde_json::Value = serde_json::from_str(&release)
-        .map_err(|e| Error::Cloud(format!("respuesta de GitHub: {e}")))?;
+        .map_err(|e| Error::Cloud(format!("GitHub response: {e}")))?;
     let a = release["assets"]
         .as_array()
         .and_then(|l| l.iter().find(|a| a["name"] == name))
-        .ok_or_else(|| Error::Cloud(format!("la última versión de cloudflared no trae {name}")))?;
+        .ok_or_else(|| {
+            Error::Cloud(format!(
+                "the latest cloudflared release doesn't include {name}"
+            ))
+        })?;
     let (Some(url), Some(digest)) = (a["browser_download_url"].as_str(), a["digest"].as_str())
     else {
         return Err(Error::Cloud(format!(
-            "GitHub no publica la suma SHA-256 de {name}"
+            "GitHub doesn't publish a SHA-256 checksum for {name}"
         )));
     };
     let bytes = agent
@@ -104,11 +108,11 @@ pub fn ensure() -> Result<PathBuf> {
             .arg("-xzf")
             .arg(&tmp)
             .arg("-C")
-            .arg(dest.parent().expect("tiene padre"))
+            .arg(dest.parent().expect("has parent"))
             .status()?;
         let _ = std::fs::remove_file(&tmp);
         if !st.success() {
-            return Err(Error::Cloud("no se pudo descomprimir cloudflared".into()));
+            return Err(Error::Cloud("couldn't extract cloudflared".into()));
         }
     } else {
         std::fs::write(&dest, &bytes)?;
@@ -120,26 +124,26 @@ pub fn ensure() -> Result<PathBuf> {
     }
     if !works(&dest) {
         return Err(Error::Cloud(
-            "cloudflared descargado pero no se puede ejecutar".into(),
+            "cloudflared was downloaded but can't be run".into(),
         ));
     }
     Ok(dest)
 }
 
-/// Compara con el `digest` que GitHub publica para cada asset ("sha256:<hex>").
+/// Checks against the `digest` GitHub publishes for each asset ("sha256:<hex>").
 fn verify_digest(bytes: &[u8], digest: &str) -> Result<()> {
     use sha2::{Digest, Sha256};
     let got = format!("{:x}", Sha256::digest(bytes));
     match digest.strip_prefix("sha256:") {
         Some(want) if want.eq_ignore_ascii_case(&got) => Ok(()),
         _ => Err(Error::Cloud(format!(
-            "la suma SHA-256 de cloudflared no coincide (esperada {digest}, obtenida sha256:{got}); no se instaló"
+            "cloudflared's SHA-256 checksum doesn't match (expected {digest}, got sha256:{got}); not installed"
         ))),
     }
 }
 
-/// Comando para correr el túnel. El token va por variable de entorno para que
-/// no aparezca en la lista de procesos.
+/// Command that runs the tunnel. The token goes in an environment variable so
+/// it doesn't show up in the process list.
 pub fn run_command(bin: &Path, tunnel_token: &str) -> Command {
     let mut c = Command::new(bin);
     c.args(["tunnel", "--no-autoupdate", "run"])
@@ -147,10 +151,10 @@ pub fn run_command(bin: &Path, tunnel_token: &str) -> Command {
     c
 }
 
-/// Quick Tunnel: expone `local_url` en una URL pública de trycloudflare.com sin cuenta ni
-/// dominio. La URL cambia cada vez que se lanza.
+/// Quick Tunnel: exposes `local_url` at a public trycloudflare.com URL with no account or
+/// domain. The URL changes on every launch.
 pub fn quick_command(bin: &Path, local_url: &str) -> Result<Command> {
-    // Configuración vacía: con un ~/.cloudflared/config.yml de otro túnel, el Quick Tunnel falla.
+    // Empty config: a ~/.cloudflared/config.yml from another tunnel makes the Quick Tunnel fail.
     let empty = crate::paths::home_dir().join("cloudflared-quick.yml");
     std::fs::create_dir_all(crate::paths::home_dir())?;
     std::fs::write(&empty, "")?;
@@ -162,7 +166,7 @@ pub fn quick_command(bin: &Path, local_url: &str) -> Result<Command> {
     Ok(c)
 }
 
-/// Extrae la URL pública de una línea del registro de un Quick Tunnel.
+/// Extracts the public URL from a Quick Tunnel log line.
 pub fn quick_url(line: &str) -> Option<String> {
     let start = line.find("https://")?;
     let url: String = line[start..]
@@ -172,7 +176,7 @@ pub fn quick_url(line: &str) -> Option<String> {
     is_quick_url(&url).then_some(url)
 }
 
-/// ¿Es una URL de Quick Tunnel (cambia en cada encendido)?
+/// Is this a Quick Tunnel URL (changes every time it's turned on)?
 pub fn is_quick_url(url: &str) -> bool {
     url.split("://")
         .nth(1)
@@ -186,10 +190,10 @@ mod tests {
 
     #[test]
     fn quick_tunnel_url() {
-        let line = "2026-12-09T01:00:00Z INF |  https://rojo-gato-azul.trycloudflare.com                    |";
+        let line = "2026-12-09T01:00:00Z INF |  https://red-cat-blue.trycloudflare.com                    |";
         assert_eq!(
             quick_url(line).as_deref(),
-            Some("https://rojo-gato-azul.trycloudflare.com")
+            Some("https://red-cat-blue.trycloudflare.com")
         );
         assert_eq!(
             quick_url("INF Requesting new quick Tunnel on trycloudflare.com..."),
@@ -199,7 +203,7 @@ mod tests {
             quick_url("see https://www.cloudflare.com/website-terms/"),
             None
         );
-        assert!(!is_quick_url("https://keys.ejemplo.com"));
+        assert!(!is_quick_url("https://keys.example.com"));
     }
 
     #[test]

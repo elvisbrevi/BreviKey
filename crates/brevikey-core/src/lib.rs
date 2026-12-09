@@ -1,5 +1,5 @@
-//! BreviKey: almacén de textos cifrados con descripción, pensado para
-//! humanos (GUI) y agentes de IA (CLI + MCP).
+//! BreviKey: a store of encrypted texts with descriptions, built for
+//! humans (GUI) and AI agents (CLI + MCP).
 
 pub mod backup;
 pub mod cloudflare;
@@ -15,8 +15,8 @@ pub use error::{Error, Result};
 pub use model::*;
 pub use vault::{Vault, TOKEN_PREFIX};
 
-/// Cliente HTTP compartido. Usa los certificados del sistema operativo, así
-/// funciona también detrás de proxies corporativos.
+/// Shared HTTP client. Uses the operating system's certificates, so it also
+/// works behind corporate proxies.
 pub(crate) fn http_agent(timeout: std::time::Duration, status_as_error: bool) -> ureq::Agent {
     use ureq::tls::{RootCerts, TlsConfig};
     ureq::Agent::config_builder()

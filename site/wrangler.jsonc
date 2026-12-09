@@ -2,7 +2,7 @@
   "$schema": "https://unpkg.com/wrangler/config-schema.json",
   "name": "brevikey",
   "compatibility_date": "2026-12-01",
-  // Landing estática: Worker de solo assets (sin código de servidor).
+  // Static landing page: assets-only Worker (no server code).
   "assets": { "directory": "./public" },
   "routes": [{ "pattern": "brevikey.elvisbrevi.cl", "custom_domain": true }],
   "workers_dev": true

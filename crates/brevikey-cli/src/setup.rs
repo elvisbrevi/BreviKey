@@ -1,4 +1,4 @@
-//! Asistente `brevikey setup` y utilidades compartidas con `connect`/`serve`.
+//! The `brevikey setup` wizard and helpers shared with `connect`/`serve`.
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -15,28 +15,28 @@ use crate::{new_password, password, print_json};
 
 #[derive(clap::Args)]
 pub struct SetupArgs {
-    /// Token de API de Cloudflare (si no se da, el asistente te ayuda a crearlo).
+    /// Cloudflare API token (if not given, the wizard helps you create one).
     #[arg(long, env = "CLOUDFLARE_API_TOKEN", hide_env_values = true)]
     cf_token: Option<String>,
-    /// Nombre público completo, p. ej. keys.midominio.com.
+    /// Full public hostname, e.g. keys.mydomain.com.
     #[arg(long)]
     hostname: Option<String>,
-    /// No proteger con Cloudflare Access (solo el token de BreviKey).
+    /// Don't protect with Cloudflare Access (BreviKey token only).
     #[arg(long)]
     no_access: bool,
-    /// Solo crear la bóveda, sin configurar Cloudflare.
+    /// Only create the vault, without setting up Cloudflare.
     #[arg(long)]
     local_only: bool,
-    /// Bucket de R2 para los respaldos.
+    /// R2 bucket for backups.
     #[arg(long, default_value = cloudflare::DEFAULT_BUCKET)]
     bucket: String,
-    /// Puerto local del servidor MCP.
+    /// Local port of the MCP server.
     #[arg(long, default_value_t = 7878)]
     port: u16,
-    /// Crea también la conexión para un primer agente con este nombre.
+    /// Also create the connection for a first agent with this name.
     #[arg(long)]
     agent: Option<String>,
-    /// No descargar cloudflared.
+    /// Don't download cloudflared.
     #[arg(long)]
     no_download: bool,
 }
@@ -49,7 +49,7 @@ fn ask(prompt: &str, default: Option<&str>) -> Result<String> {
     if !std::io::stdin().is_terminal() {
         return default
             .map(str::to_string)
-            .with_context(|| format!("falta un dato en modo no interactivo: {prompt}"));
+            .with_context(|| format!("missing input in non-interactive mode: {prompt}"));
     }
     match default {
         Some(d) => eprint!("{prompt} [{d}]: "),
@@ -82,8 +82,8 @@ fn open_browser(url: &str) -> bool {
 fn choose_zone(zones: &[Zone], hostname: Option<&str>) -> Result<(Zone, String)> {
     if zones.is_empty() {
         bail!(
-            "tu cuenta de Cloudflare no tiene dominios activos. Agrega uno en dash.cloudflare.com \
-             o usa `brevikey setup --local-only` y `cloudflared tunnel --url http://localhost:7878` para una URL temporal"
+            "your Cloudflare account has no active domains. Add one at dash.cloudflare.com \
+             or use `brevikey setup --local-only` and `cloudflared tunnel --url http://localhost:7878` for a temporary URL"
         );
     }
     if let Some(h) = hostname {
@@ -91,25 +91,25 @@ fn choose_zone(zones: &[Zone], hostname: Option<&str>) -> Result<(Zone, String)>
             .iter()
             .filter(|z| h == z.name || h.ends_with(&format!(".{}", z.name)))
             .max_by_key(|z| z.name.len())
-            .with_context(|| format!("{h} no pertenece a ninguno de tus dominios"))?;
+            .with_context(|| format!("{h} doesn't belong to any of your domains"))?;
         return Ok((z.clone(), h.to_string()));
     }
     let zone = if zones.len() == 1 {
-        eprintln!("Dominio: {}", zones[0].name);
+        eprintln!("Domain: {}", zones[0].name);
         zones[0].clone()
     } else {
         for (i, z) in zones.iter().enumerate() {
             eprintln!("  {}) {}", i + 1, z.name);
         }
-        let n: usize = ask("¿Qué dominio usamos?", Some("1"))?
+        let n: usize = ask("Which domain should we use?", Some("1"))?
             .parse()
-            .context("número inválido")?;
+            .context("invalid number")?;
         zones
             .get(n.wrapping_sub(1))
             .cloned()
-            .context("opción fuera de rango")?
+            .context("option out of range")?
     };
-    let sub = ask("Subdominio para BreviKey", Some("keys"))?;
+    let sub = ask("Subdomain for BreviKey", Some("keys"))?;
     let host = if sub.is_empty() {
         zone.name.clone()
     } else {
@@ -121,57 +121,57 @@ fn choose_zone(zones: &[Zone], hostname: Option<&str>) -> Result<(Zone, String)>
 pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     let total = if args.local_only { 1 } else { 5 };
 
-    // 1. Bóveda
-    step(1, total, "Bóveda cifrada");
+    // 1. Vault
+    step(1, total, "Encrypted vault");
     let mut vault = if path.exists() {
-        eprintln!("Ya existe una bóveda en {}", path.display());
-        let pw = password("Contraseña maestra: ")?;
+        eprintln!("A vault already exists at {}", path.display());
+        let pw = password("Master password: ")?;
         Vault::unlock(path, &pw)?
     } else {
-        eprintln!("Elige una contraseña maestra. No se puede recuperar si la olvidas.");
+        eprintln!("Choose a master password. It can't be recovered if you forget it.");
         let pw = new_password()?;
         let v = Vault::init(path, &pw)?;
-        eprintln!("Bóveda creada en {}", path.display());
+        eprintln!("Vault created at {}", path.display());
         v
     };
     if args.local_only {
         if j {
             print_json(&json!({"ok": true, "path": path}));
         } else {
-            println!("\nListo. Prueba `brevikey add` o abre la app `brevikey-gui`.");
+            println!("\nDone. Try `brevikey add` or open the `brevikey-gui` app.");
         }
         return Ok(());
     }
 
-    // 2. Cuenta de Cloudflare
-    step(2, total, "Conectar con tu cuenta de Cloudflare");
+    // 2. Cloudflare account
+    step(2, total, "Connect your Cloudflare account");
     let token = match args.cf_token {
         Some(t) => Zeroizing::new(t),
         None => {
             let url = cloudflare::token_template_url();
             eprintln!(
-                "Vamos a crear un token con los permisos justos. Se abrirá Cloudflare en tu navegador:\n\
-                 inicia sesión, revisa los permisos y pulsa «Continue to summary» → «Create Token».\n"
+                "Let's create a token with just the permissions needed. Cloudflare will open in your browser:\n\
+                 sign in, review the permissions and click \"Continue to summary\" → \"Create Token\".\n"
             );
             if !open_browser(&url) {
-                eprintln!("Abre este enlace en tu navegador:\n\n  {url}\n");
+                eprintln!("Open this link in your browser:\n\n  {url}\n");
             }
             if !std::io::stdin().is_terminal() {
-                bail!("pasa el token con --cf-token o CLOUDFLARE_API_TOKEN en modo no interactivo");
+                bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode");
             }
-            Zeroizing::new(rpassword::prompt_password("Pega aquí el token creado: ")?)
+            Zeroizing::new(rpassword::prompt_password("Paste the token you created: ")?)
         }
     };
     let api = CfApi::new(&token);
-    api.verify().context("el token no es válido")?;
+    api.verify().context("the token isn't valid")?;
     let zones = api.zones()?;
     let (zone, hostname) = choose_zone(&zones, args.hostname.as_deref())?;
 
-    // 3. Recursos en Cloudflare
+    // 3. Cloudflare resources
     step(
         3,
         total,
-        &format!("Configurando {hostname} (R2, túnel, DNS, Access)"),
+        &format!("Setting up {hostname} (R2, tunnel, DNS, Access)"),
     );
     let opts = SetupOptions {
         account_id: zone.account_id.clone(),
@@ -185,42 +185,42 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     vault.set_cloud_setup(Some(res.cloud.clone()))?;
     let keep_s3 = matches!(vault.backup_config()?, Some(BackupConfig::AwsS3 { .. }));
     if keep_s3 {
-        eprintln!("  • Se mantiene tu respaldo en AWS S3 (el bucket R2 queda creado sin usar)");
+        eprintln!("  • Keeping your AWS S3 backup (the R2 bucket is created but unused)");
     }
     if let Some(b) = res.backup.filter(|_| !keep_s3) {
         vault.set_backup_config(Some(b.clone()))?;
-        eprintln!("  • Respaldo en R2 configurado");
+        eprintln!("  • R2 backup configured");
         match brevikey_core::backup::BackupClient::new(&b)
             .and_then(|c| c.upload(&vault.encrypted_bytes()?))
         {
-            Ok(k) => eprintln!("  • Primer respaldo subido: {k}"),
+            Ok(k) => eprintln!("  • First backup uploaded: {k}"),
             Err(e) => eprintln!(
-                "  • Aviso: el primer respaldo falló ({e}); reinténtalo con `brevikey backup now`"
+                "  • Warning: the first backup failed ({e}); retry with `brevikey backup now`"
             ),
         }
     }
 
     // 4. cloudflared
-    step(4, total, "Conector cloudflared");
+    step(4, total, "cloudflared connector");
     match cloudflared::find() {
-        Some(p) => eprintln!("  • Encontrado en {}", p.display()),
+        Some(p) => eprintln!("  • Found at {}", p.display()),
         None if args.no_download => {
-            eprintln!("  • No encontrado. Instálalo antes de `brevikey serve`.")
+            eprintln!("  • Not found. Install it before `brevikey serve`.")
         }
         None => {
-            eprintln!("  • Descargando cloudflared…");
+            eprintln!("  • Downloading cloudflared…");
             let p = cloudflared::ensure()?;
-            eprintln!("  • Instalado en {}", p.display());
+            eprintln!("  • Installed at {}", p.display());
         }
     }
 
-    // 5. Primer agente
-    step(5, total, "Conectar un agente");
+    // 5. First agent
+    step(5, total, "Connect an agent");
     let agent = match args.agent {
         Some(a) => Some(a),
         None if std::io::stdin().is_terminal() => {
             let a = ask(
-                "Nombre del primer agente o máquina (Enter para omitir)",
+                "Name of the first agent or machine (Enter to skip)",
                 Some(""),
             )?;
             (!a.is_empty()).then_some(a)
@@ -236,15 +236,15 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         print_json(&json!({"ok": true, "url": url}));
     }
     if !j {
-        println!("\n✅ Todo listo. URL fija de este servidor: {url}/mcp");
+        println!("\n✅ All set. This server's fixed URL: {url}/mcp");
         println!(
-            "Enciéndelo con `brevikey server on`: te dará el comando para las máquinas remotas."
+            "Turn it on with `brevikey server on`: it will give you the command for remote machines."
         );
     }
     Ok(())
 }
 
-/// Imprime cómo conectar un agente por MCP. Con `token`, avisa que es nuevo y no se repetirá.
+/// Prints how to connect an agent over MCP. With `token`, notes that it's new and won't be shown again.
 pub fn print_connection(
     conn: &Connection,
     token: Option<(&TokenInfo, &str)>,
@@ -267,44 +267,44 @@ pub fn print_connection(
     }
     if let Some((info, _)) = token {
         println!(
-            "\nToken '{}' ({}) creado. No se volverá a mostrar.",
+            "\nToken '{}' ({}) created. It won't be shown again.",
             info.name, info.scope
         );
     }
     println!(
-        "\n{}, agrega el MCP a Claude Code con:\n",
+        "\n{}, add the MCP server to Claude Code with:\n",
         if conn.public {
-            "En cada máquina remota"
+            "On each remote machine"
         } else {
-            "En esta máquina"
+            "On this machine"
         }
     );
     println!("  {}\n", conn.claude_command());
-    println!("Configuración JSON genérica (Cursor, Claude Desktop, etc.):\n");
+    println!("Generic JSON config (Cursor, Claude Desktop, etc.):\n");
     println!("{}\n", serde_json::to_string_pretty(&conn.config())?);
     if let Some(w) = conn.warning() {
-        println!("Aviso: {w}\n");
+        println!("Warning: {w}\n");
     }
     Ok(())
 }
 
-/// Levanta un Quick Tunnel hacia `local_url` y espera su URL pública (hasta 30 s). El
-/// receptor devuelto recibe el motivo si después cloudflared se cierra.
+/// Starts a Quick Tunnel to `local_url` and waits for its public URL (up to 30 s). The
+/// returned receiver gets the reason if cloudflared exits later.
 pub fn start_quick_tunnel(
     local_url: &str,
 ) -> Result<(TunnelGuard, String, std::sync::mpsc::Receiver<String>)> {
     use std::io::BufRead;
-    let bin = cloudflared::ensure().context("no se pudo preparar cloudflared")?;
+    let bin = cloudflared::ensure().context("couldn't set up cloudflared")?;
     let mut child = cloudflared::quick_command(&bin, local_url)?
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .spawn()
-        .context("no se pudo iniciar cloudflared")?;
-    let stderr = child.stderr.take().expect("stderr con pipe");
+        .context("couldn't start cloudflared")?;
+    let stderr = child.stderr.take().expect("piped stderr");
     let guard = TunnelGuard(child);
     let (url_tx, url_rx) = std::sync::mpsc::channel();
     let (closed_tx, closed_rx) = std::sync::mpsc::channel();
-    // Se sigue leyendo después de encontrar la URL: si nadie vacía la tubería, cloudflared se bloquea.
+    // Keep reading after finding the URL: if nobody drains the pipe, cloudflared blocks.
     std::thread::spawn(move || {
         let mut last = String::new();
         let mut found = false;
@@ -320,7 +320,7 @@ pub fn start_quick_tunnel(
             }
         }
         if last.is_empty() {
-            last = "cloudflared terminó sin dar detalles".into();
+            last = "cloudflared exited without details".into();
         }
         if found {
             let _ = closed_tx.send(last);
@@ -330,14 +330,14 @@ pub fn start_quick_tunnel(
     });
     let url = match url_rx.recv_timeout(std::time::Duration::from_secs(30)) {
         Ok(Ok(url)) => url,
-        Ok(Err(last)) => anyhow::bail!("cloudflared no pudo crear el Quick Tunnel: {last}"),
-        Err(_) => anyhow::bail!("cloudflared no entregó una URL pública en 30 s"),
+        Ok(Err(last)) => anyhow::bail!("cloudflared couldn't create the Quick Tunnel: {last}"),
+        Err(_) => anyhow::bail!("cloudflared didn't provide a public URL within 30 s"),
     };
-    eprintln!("Quick Tunnel activo: {url}/mcp (cambia en cada encendido)");
+    eprintln!("Quick Tunnel active: {url}/mcp (changes every time it's turned on)");
     Ok((guard, url, closed_rx))
 }
 
-/// Proceso de cloudflared que se cierra al soltarlo.
+/// A cloudflared process that is closed when dropped.
 pub struct TunnelGuard(Child);
 
 impl Drop for TunnelGuard {
@@ -348,12 +348,12 @@ impl Drop for TunnelGuard {
 }
 
 pub fn start_tunnel(cloud: &CloudSetup) -> Result<TunnelGuard> {
-    let bin = cloudflared::ensure().context("no se pudo preparar cloudflared")?;
+    let bin = cloudflared::ensure().context("couldn't set up cloudflared")?;
     let child = cloudflared::run_command(&bin, &cloud.tunnel_token)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .context("no se pudo iniciar cloudflared")?;
-    eprintln!("Cloudflare Tunnel activo: {}/mcp", cloud.public_url());
+        .context("couldn't start cloudflared")?;
+    eprintln!("Cloudflare Tunnel active: {}/mcp", cloud.public_url());
     Ok(TunnelGuard(child))
 }

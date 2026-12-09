@@ -1,11 +1,11 @@
-//! `brevikey server on|status|off` con el binario real: el servidor queda en segundo plano,
-//! responde por HTTP y se apaga.
+//! `brevikey server on|status|off` with the real binary: the server stays in the background,
+//! responds over HTTP and turns off.
 
 use std::io::{Read, Write};
 use std::path::Path;
 use std::process::{Command, Output};
 
-/// Apaga el servidor aunque falle una aserción, para no dejar procesos sueltos.
+/// Turns off the server even if an assertion fails, so no stray processes are left behind.
 struct Off<'a>(&'a Path, u16);
 
 impl Drop for Off<'_> {
@@ -28,7 +28,7 @@ fn brevikey(home: &Path, port: u16, args: &[&str]) -> Output {
         .args(args)
         .env("BREVIKEY_HOME", home)
         .env_remove("BREVIKEY_VAULT")
-        .env("BREVIKEY_PASSWORD", "clave-de-prueba")
+        .env("BREVIKEY_PASSWORD", "test-password")
         .env("BREVIKEY_PORT", port.to_string())
         .env("BREVIKEY_NO_TUNNEL", "1")
         .env("BREVIKEY_BACKUP_EVERY", "0")
@@ -64,7 +64,7 @@ fn server_on_status_off() {
     let on = json(brevikey(h, port, &["--json", "server", "on"]));
     assert_eq!(on["running"], true);
     assert_eq!(on["url"], format!("http://127.0.0.1:{port}/mcp"));
-    // El comando para el remoto es siempre el mismo.
+    // The command for the remote machine is always the same.
     let cmd = json(brevikey(h, port, &["--json", "server", "command"]));
     assert_eq!(cmd["command"], on["command"]);
     assert!(on["command"]
@@ -72,26 +72,26 @@ fn server_on_status_off() {
         .unwrap()
         .contains("Authorization: Bearer bk_"));
 
-    // Encender de nuevo no lanza otro proceso.
+    // Turning it on again doesn't launch another process.
     let again = json(brevikey(h, port, &["--json", "server", "on"]));
     assert_eq!(again["pid"], on["pid"]);
 
-    // Responde por HTTP (lo que usa un agente remoto, sin nada instalado).
+    // Responds over HTTP (what a remote agent uses, with nothing installed).
     let r = health(port);
     assert!(
         r.starts_with("HTTP/1.0 200") && r.contains("\"brevikey\""),
         "{r}"
     );
 
-    // Otra bóveda no reutiliza el servidor encendido.
-    let other = h.join("otra.bkv");
+    // Another vault doesn't reuse the running server.
+    let other = h.join("other.bkv");
     let other = other.to_str().unwrap();
     assert!(brevikey(h, port, &["--vault", other, "init"])
         .status
         .success());
     let out = brevikey(h, port, &["--vault", other, "server", "on"]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("otra bóveda"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("another vault"));
 
     assert_eq!(
         json(brevikey(h, port, &["--json", "server", "off"]))["running"],
