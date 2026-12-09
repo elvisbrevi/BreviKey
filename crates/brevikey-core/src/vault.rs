@@ -118,7 +118,8 @@ fn hash_token(token: &str) -> String {
 }
 
 /// Largo máximo de un valor guardado. No hay mínimo: un valor puede ser cualquier dato
-/// (una clave, un usuario, un ID…) y puede quedar vacío.
+/// (una clave, un usuario, un ID…) y puede quedar vacío. Se valida al escribir; los valores
+/// más largos guardados antes del límite (o en respaldos viejos) se conservan tal cual.
 pub const MAX_VALUE_CHARS: usize = 200;
 
 fn validate_value(value: &str) -> Result<()> {

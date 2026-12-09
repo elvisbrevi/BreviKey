@@ -15,6 +15,27 @@ use gpui_kit::component::*;
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 
+// Íconos que no vienen en el conjunto por defecto de GPUI Kit.
+gpui_kit::assets::icon_assets!(ExtraIcons, [Monitor]);
+
+/// Íconos por defecto más `ExtraIcons`, sin embeber el catálogo completo (~7 MB).
+struct AppAssets;
+
+impl AssetSource for AppAssets {
+    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        gpui_kit::assets::Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
+        let mut paths = gpui_kit::assets::Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        Ok(paths)
+    }
+}
+
 /// Segundos tras los que se limpia el portapapeles después de copiar.
 const CLIPBOARD_CLEAR_SECS: u64 = 30;
 
@@ -23,7 +44,8 @@ enum Screen {
     Unlocked,
 }
 
-/// Tema de la interfaz. Por defecto sigue al sistema; la elección se guarda junto a la bóveda.
+/// Tema de la interfaz. Por defecto sigue al sistema; la elección se guarda en la carpeta de
+/// datos de BreviKey (si no se puede escribir, se usa el del sistema la próxima vez).
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ThemePref {
     System,
@@ -374,8 +396,9 @@ impl BreviKeyApp {
             .update(cx, |s, cx| s.set_value(e.name.clone(), window, cx));
         self.f_desc
             .update(cx, |s, cx| s.set_value(e.description.clone(), window, cx));
-        self.f_value
-            .update(cx, |s, cx| s.set_value(e.value.clone(), window, cx));
+        // El valor no se carga: no se expone en pantalla y el campo de una línea no puede
+        // dañar valores antiguos con saltos de línea. Vacío = se mantiene el actual.
+        self.f_value.update(cx, |s, cx| s.set_value("", window, cx));
         self.pane = Pane::Edit;
         self.status = None;
         cx.notify();
@@ -399,7 +422,7 @@ impl BreviKeyApp {
                 EntryUpdate {
                     name: Some(name),
                     description: Some(description),
-                    value: Some(value),
+                    value: (!value.is_empty()).then_some(value),
                 },
             )
         };
@@ -1469,7 +1492,14 @@ impl BreviKeyApp {
                 div()
                     .flex()
                     .justify_between()
-                    .child(Self::field("Valor (se guarda cifrado y oculto)", cx))
+                    .child(Self::field(
+                        if self.pane == Pane::New {
+                            "Valor (se guarda cifrado y oculto)"
+                        } else {
+                            "Nuevo valor (déjalo vacío para mantener el actual)"
+                        },
+                        cx,
+                    ))
                     .child({
                         let n = self.f_value.read(cx).value().chars().count();
                         let theme = cx.theme();
@@ -1492,6 +1522,9 @@ impl BreviKeyApp {
                         Button::new("save")
                             .primary()
                             .label("Guardar")
+                            .disabled(
+                                self.f_value.read(cx).value().chars().count() > MAX_VALUE_CHARS,
+                            )
                             .on_click(cx.listener(|this, _, window, cx| this.save(window, cx))),
                     )
                     .child(
@@ -1695,7 +1728,7 @@ impl Render for BreviKeyApp {
 
 fn main() {
     gpui_kit::application()
-        .with_assets(gpui_kit::assets::Assets)
+        .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
             let bounds = Bounds::centered(None, size(px(980.), px(680.)), cx);
