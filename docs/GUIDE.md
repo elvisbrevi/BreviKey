@@ -54,18 +54,22 @@ To serve it locally only, without a tunnel: `BREVIKEY_NO_TUNNEL=1 brevikey serve
 
 ## Guided setup (recommended)
 
-All you need is a Cloudflare account with a domain. You don't need an API token beforehand:
-the wizard walks you through creating one.
+All you need is a Cloudflare account. You don't need an API token beforehand: the wizard creates
+it after you sign in.
 
 ```bash
 brevikey setup
 ```
 
 1. Creates the vault and asks for the master password.
-2. Opens Cloudflare in your browser with a token **pre-filled with exactly the permissions needed**.
-   Sign in, click *Create Token* and paste the token.
-3. Pick the domain and subdomain (`keys.your-domain.com` by default). The wizard creates:
-   - an R2 bucket for backups (and uploads the first one),
+2. Gives you a link to sign in to Cloudflare and allow BreviKey to create its API token. If the
+   browser is on another computer (a server over SSH), it ends on a page that doesn't load: paste
+   that page's address in the terminal. Then choose the token's name (`brevikey` by default); the
+   wizard creates it with exactly the permissions needed (and replaces an old one with that name).
+3. Pick a domain already on your account, add a new one (the wizard tells you which nameservers to
+   set at your registrar) or go without a domain (temporary URL that changes on every start). With
+   a domain, pick the subdomain (`keys.your-domain.com` by default) and the wizard creates:
+   - an R2 bucket for backups (and uploads the first one; also without a domain),
    - a Cloudflare Tunnel pointing to `localhost:7878`,
    - the subdomain's DNS record,
    - a Cloudflare Access application with a Service Token.

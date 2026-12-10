@@ -1,11 +1,13 @@
 //! Automatic Cloudflare setup: R2 bucket for backups, tunnel, DNS record and
 //! Cloudflare Access with a Service Token.
 //!
-//! It authenticates with an API token that the wizard itself helps create
-//! (see [`token_template_url`]), so the user doesn't need one beforehand.
+//! It authenticates with an API token that the wizard creates after the user
+//! signs in to Cloudflare in the browser (see [`OAuthLogin`]), so the user
+//! doesn't need one beforehand.
 
 use std::time::Duration;
 
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64URL, Engine};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -28,6 +30,117 @@ const TOKEN_PERMISSIONS: &[(&str, &str)] = &[
     ("zone", "read"),
     ("dns", "edit"),
 ];
+
+/// Public BreviKey client (PKCE, no secret) registered in Cloudflare.
+pub const OAUTH_CLIENT_ID: &str = "REPLACE_WITH_CLIENT_ID";
+/// Where Cloudflare sends the browser after the login; the wizard listens on it.
+pub const OAUTH_REDIRECT: &str = "http://127.0.0.1:7879/callback";
+const OAUTH_AUTHORIZE: &str = "https://dash.cloudflare.com/oauth2/auth";
+const OAUTH_TOKEN: &str = "https://dash.cloudflare.com/oauth2/token";
+/// The login only creates the API token and, if asked, a new domain.
+const OAUTH_SCOPES: &str = "user-api-tokens.write zone.write";
+
+/// Permission groups of the token the wizard creates, as (resource scope, API name).
+const TOKEN_PERMISSION_GROUPS: &[(&str, &str)] = &[
+    ("com.cloudflare.api.account", "Account Settings Read"),
+    ("com.cloudflare.api.account", "Workers R2 Storage Write"),
+    ("com.cloudflare.api.account", "Cloudflare Tunnel Write"),
+    (
+        "com.cloudflare.api.account",
+        "Access: Apps and Policies Write",
+    ),
+    ("com.cloudflare.api.account", "Access: Service Tokens Write"),
+    ("com.cloudflare.api.account.zone", "Zone Read"),
+    ("com.cloudflare.api.account.zone", "DNS Write"),
+];
+
+/// A browser login to Cloudflare (OAuth with PKCE). The resulting token is
+/// short-lived and only used to create the API token.
+pub struct OAuthLogin {
+    /// Link the user opens to sign in.
+    pub url: String,
+    state: String,
+    verifier: zeroize::Zeroizing<String>,
+}
+
+impl OAuthLogin {
+    pub fn new() -> Self {
+        let random = || {
+            use rand::RngCore;
+            let mut b = [0u8; 32];
+            rand::rngs::OsRng.fill_bytes(&mut b);
+            B64URL.encode(b)
+        };
+        let (state, verifier) = (random(), zeroize::Zeroizing::new(random()));
+        let challenge = B64URL.encode(Sha256::digest(verifier.as_bytes()));
+        let mut u = url::Url::parse(OAUTH_AUTHORIZE).expect("fixed url");
+        u.query_pairs_mut()
+            .append_pair("response_type", "code")
+            .append_pair("client_id", OAUTH_CLIENT_ID)
+            .append_pair("redirect_uri", OAUTH_REDIRECT)
+            .append_pair("scope", OAUTH_SCOPES)
+            .append_pair("state", &state)
+            .append_pair("code_challenge", &challenge)
+            .append_pair("code_challenge_method", "S256");
+        Self {
+            url: u.to_string(),
+            state,
+            verifier,
+        }
+    }
+
+    /// Code sent back by Cloudflare in the redirect (full URL or just its path).
+    fn code(&self, redirect: &str) -> Result<String> {
+        let u = url::Url::parse(OAUTH_REDIRECT)
+            .and_then(|base| base.join(redirect.trim()))
+            .map_err(api_err)?;
+        let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
+        if let Some(e) = q.get("error") {
+            let why = q.get("error_description").unwrap_or(e);
+            return Err(Error::Cloud(format!("the login wasn't authorized: {why}")));
+        }
+        if q.get("state").map(|s| s.as_ref()) != Some(self.state.as_str()) {
+            return Err(Error::Cloud(
+                "that address isn't from this login; run the wizard again".into(),
+            ));
+        }
+        q.get("code")
+            .map(|c| c.to_string())
+            .ok_or_else(|| Error::Cloud("the address has no login code".into()))
+    }
+
+    /// Exchanges the redirect for a Cloudflare access token.
+    pub fn finish(&self, redirect: &str) -> Result<zeroize::Zeroizing<String>> {
+        let code = self.code(redirect)?;
+        let mut resp = crate::http_agent(Duration::from_secs(30), false)
+            .post(OAUTH_TOKEN)
+            .send_form([
+                ("grant_type", "authorization_code"),
+                ("code", &code),
+                ("redirect_uri", OAUTH_REDIRECT),
+                ("client_id", OAUTH_CLIENT_ID),
+                ("code_verifier", &self.verifier),
+            ])
+            .map_err(api_err)?;
+        let text = resp.body_mut().read_to_string().map_err(api_err)?;
+        let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+        match v["access_token"].as_str() {
+            Some(t) => Ok(zeroize::Zeroizing::new(t.to_string())),
+            None => Err(Error::Cloud(format!(
+                "the login didn't return a token: {}",
+                v["error_description"]
+                    .as_str()
+                    .unwrap_or(&text.chars().take(200).collect::<String>())
+            ))),
+        }
+    }
+}
+
+impl Default for OAuthLogin {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 
 /// State of the Cloudflare setup, stored encrypted in the vault.
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -252,19 +365,90 @@ impl CfApi {
         self.list("/accounts?per_page=50")
     }
 
+    /// Domains on the account, including the ones still waiting for their nameservers.
     pub fn zones(&self) -> Result<Vec<Zone>> {
-        let v = self.call("GET", "/zones?per_page=50&status=active", None)?;
+        let v = self.call("GET", "/zones?per_page=50", None)?;
         let arr = v.as_array().cloned().unwrap_or_default();
         Ok(arr
-            .into_iter()
-            .filter_map(|z| {
-                Some(Zone {
-                    id: z.get("id")?.as_str()?.to_string(),
-                    name: z.get("name")?.as_str()?.to_string(),
-                    account_id: z.pointer("/account/id")?.as_str()?.to_string(),
-                })
-            })
+            .iter()
+            .filter(|z| matches!(z["status"].as_str(), Some("active" | "pending")))
+            .filter_map(zone)
             .collect())
+    }
+
+    /// Adds a domain to the account. Returns it with the nameservers to set at the registrar.
+    pub fn create_zone(&self, account_id: &str, name: &str) -> Result<(Zone, Vec<String>)> {
+        let v = self.call(
+            "POST",
+            "/zones",
+            Some(json!({"name": name, "account": {"id": account_id}, "type": "full"})),
+        )?;
+        let ns = v["name_servers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str().map(str::to_string))
+            .collect();
+        Ok((zone(&v).ok_or_else(|| api_err("zone without id"))?, ns))
+    }
+
+    /// Ids of the user's API tokens with this name (ignoring case).
+    pub fn tokens_named(&self, name: &str) -> Result<Vec<String>> {
+        let tokens: Vec<Named> = self.list("/user/tokens?per_page=50")?;
+        Ok(tokens
+            .into_iter()
+            .filter(|t| t.name.eq_ignore_ascii_case(name))
+            .map(|t| t.id)
+            .collect())
+    }
+
+    pub fn delete_token(&self, id: &str) -> Result<()> {
+        self.call("DELETE", &format!("/user/tokens/{id}"), None)
+            .map(|_| ())
+    }
+
+    /// Creates a user API token with [`TOKEN_PERMISSION_GROUPS`] on every
+    /// account and domain. Returns its value.
+    pub fn create_token(&self, name: &str) -> Result<zeroize::Zeroizing<String>> {
+        let mut by_scope: Vec<(&str, Vec<Value>)> = Vec::new();
+        for &(scope, group) in TOKEN_PERMISSION_GROUPS {
+            let found: Vec<Value> = self.list(&format!(
+                "/user/tokens/permission_groups?name={}&scope={}",
+                urlencode(group),
+                urlencode(scope)
+            ))?;
+            let id = found
+                .iter()
+                .find(|g| {
+                    g["name"] == group
+                        && g["scopes"]
+                            .as_array()
+                            .is_some_and(|s| s.iter().any(|x| x == scope))
+                })
+                .map(|g| g["id"].clone())
+                .ok_or_else(|| {
+                    Error::Cloud(format!("the \"{group}\" permission isn't available"))
+                })?;
+            match by_scope.iter_mut().find(|(s, _)| *s == scope) {
+                Some((_, ids)) => ids.push(json!({"id": id})),
+                None => by_scope.push((scope, vec![json!({"id": id})])),
+            }
+        }
+        let policies: Vec<Value> = by_scope
+            .into_iter()
+            .map(|(scope, groups)| {
+                json!({"effect": "allow", "resources": {format!("{scope}.*"): "*"}, "permission_groups": groups})
+            })
+            .collect();
+        let v = self.call(
+            "POST",
+            "/user/tokens",
+            Some(json!({"name": name, "policies": policies})),
+        )?;
+        v["value"]
+            .as_str()
+            .map(|t| zeroize::Zeroizing::new(t.to_string()))
+            .ok_or_else(|| api_err("Cloudflare didn't return the token's value"))
     }
 
     /// Checks that the token has every required permission. Returns the list
@@ -501,6 +685,25 @@ impl CfApi {
             .ok_or_else(|| api_err("application has no id"))
     }
 
+    /// Creates (or reuses) the R2 bucket. Returns the backup config, with S3
+    /// credentials derived from this token (`token_id` comes from [`Self::verify`]).
+    pub fn setup_backup(
+        &self,
+        account_id: &str,
+        bucket: &str,
+        token_id: &str,
+    ) -> Result<BackupConfig> {
+        self.ensure_bucket(account_id, bucket)?;
+        let (key, secret) = r2_credentials_from_token(token_id, &self.token);
+        Ok(BackupConfig::CloudflareR2 {
+            account_id: account_id.to_string(),
+            bucket: bucket.to_string(),
+            access_key_id: key,
+            secret_access_key: secret,
+            prefix: crate::model::default_prefix(),
+        })
+    }
+
     /// Runs the whole setup. `progress` receives one message per step.
     pub fn run_setup(
         &self,
@@ -525,17 +728,8 @@ impl CfApi {
         }
 
         progress(&format!("Creating R2 bucket \"{}\"…", opts.bucket));
-        let backup = match self.ensure_bucket(a, &opts.bucket) {
-            Ok(()) => {
-                let (key, secret) = r2_credentials_from_token(&token_id, &self.token);
-                Some(BackupConfig::CloudflareR2 {
-                    account_id: a.clone(),
-                    bucket: opts.bucket.clone(),
-                    access_key_id: key,
-                    secret_access_key: secret,
-                    prefix: crate::model::default_prefix(),
-                })
-            }
+        let backup = match self.setup_backup(a, &opts.bucket, &token_id) {
+            Ok(b) => Some(b),
             Err(e) => {
                 progress(&format!(
                     "Warning: couldn't set up R2 ({e}). You can configure it later."
@@ -595,6 +789,14 @@ impl CfApi {
     }
 }
 
+fn zone(z: &Value) -> Option<Zone> {
+    Some(Zone {
+        id: z.get("id")?.as_str()?.to_string(),
+        name: z.get("name")?.as_str()?.to_string(),
+        account_id: z.pointer("/account/id")?.as_str()?.to_string(),
+    })
+}
+
 fn urlencode(s: &str) -> String {
     url::form_urlencoded::byte_serialize(s.as_bytes()).collect()
 }
@@ -619,6 +821,39 @@ mod tests {
             .unwrap()
             .iter()
             .any(|p| p["key"] == "workers_r2"));
+    }
+
+    #[test]
+    fn oauth_login() {
+        let login = OAuthLogin::new();
+        let u = url::Url::parse(&login.url).unwrap();
+        let q: std::collections::HashMap<_, _> = u.query_pairs().collect();
+        assert_eq!(q["code_challenge_method"], "S256");
+        assert_eq!(q["scope"], OAUTH_SCOPES);
+        assert_eq!(q["redirect_uri"], OAUTH_REDIRECT);
+        let challenge = B64URL.encode(Sha256::digest(login.verifier.as_bytes()));
+        assert_eq!(q["code_challenge"], challenge);
+        let state = &q["state"];
+
+        // Pasted address or the path the local listener receives.
+        let full = format!("{OAUTH_REDIRECT}?code=abc&state={state}");
+        assert_eq!(login.code(&full).unwrap(), "abc");
+        assert_eq!(
+            login
+                .code(&format!("/callback?code=abc&state={state}"))
+                .unwrap(),
+            "abc"
+        );
+        assert!(login
+            .code(&format!("{OAUTH_REDIRECT}?code=abc&state=other"))
+            .is_err());
+        assert!(login.code(&format!("{OAUTH_REDIRECT}?code=abc")).is_err());
+        let denied = login
+            .code(&format!(
+                "{OAUTH_REDIRECT}?error=access_denied&state={state}"
+            ))
+            .unwrap_err();
+        assert!(denied.to_string().contains("access_denied"));
     }
 
     #[test]

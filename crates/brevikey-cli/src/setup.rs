@@ -11,7 +11,7 @@ use brevikey_core::{cloudflared, BackupConfig, TokenInfo, Vault};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::{new_password, password, print_json};
+use crate::{confirm, new_password, password, print_json};
 
 #[derive(clap::Args)]
 pub struct SetupArgs {
@@ -67,47 +67,181 @@ fn ask(prompt: &str, default: Option<&str>) -> Result<String> {
 }
 
 fn open_browser(url: &str) -> bool {
-    let r = if cfg!(target_os = "macos") {
-        std::process::Command::new("open").arg(url).status()
+    let mut cmd = if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
     } else if cfg!(windows) {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", url])
-            .status()
+        let mut c = std::process::Command::new("cmd");
+        c.args(["/C", "start", ""]);
+        c
     } else {
-        std::process::Command::new("xdg-open").arg(url).status()
+        std::process::Command::new("xdg-open")
     };
-    r.map(|s| s.success()).unwrap_or(false)
+    cmd.arg(url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
-fn choose_zone(zones: &[Zone], hostname: Option<&str>) -> Result<(Zone, String)> {
-    if zones.is_empty() {
-        bail!(
-            "your Cloudflare account has no active domains. Add one at dash.cloudflare.com \
-             or use `brevikey setup --local-only` and `cloudflared tunnel --url http://localhost:7878` for a temporary URL"
-        );
+/// Waits in the background for the browser to come back from the login and
+/// sends the requested path (`/callback?code=…`).
+fn listen_for_login() -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let addr = cloudflare::OAUTH_REDIRECT
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    // Port taken: the user pastes the address instead.
+    if let Ok(listener) = std::net::TcpListener::bind(addr) {
+        std::thread::spawn(move || {
+            for mut conn in listener.incoming().flatten() {
+                let mut buf = [0u8; 4096];
+                let n = std::io::Read::read(&mut conn, &mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let Some(path) = req.split_whitespace().nth(1) else {
+                    continue;
+                };
+                if !path.starts_with("/callback") {
+                    continue;
+                }
+                let page = "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
+                            <h1>Done</h1><p>Go back to the terminal and press Enter.</p>";
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                );
+                eprintln!("\n  ✓ Signed in. Press Enter to continue.");
+                let _ = tx.send(path.to_string());
+                return;
+            }
+        });
     }
+    rx
+}
+
+/// Signs in to Cloudflare in the browser. Returns a short-lived token.
+fn cloudflare_login() -> Result<Zeroizing<String>> {
+    let login = cloudflare::OAuthLogin::new();
+    let rx = listen_for_login();
+    eprintln!(
+        "Sign in to Cloudflare and allow BreviKey to create its API token:\n\n  {}\n",
+        login.url
+    );
+    open_browser(&login.url);
+    eprintln!(
+        "If the browser is on another computer, it will end on a page that doesn't load:\n\
+         copy that page's address and paste it here."
+    );
+    let redirect = loop {
+        let line = ask("Address (or Enter once signed in)", None)?;
+        if !line.is_empty() {
+            break line;
+        }
+        if let Ok(path) = rx.try_recv() {
+            break path;
+        }
+        eprintln!("The browser hasn't come back yet.");
+    };
+    Ok(login.finish(&redirect)?)
+}
+
+/// Creates the API token BreviKey keeps (backups and setup), replacing an old one with the same name.
+fn create_api_token(login: &CfApi) -> Result<Zeroizing<String>> {
+    loop {
+        let name = ask("Name of the API token to create", Some("brevikey"))?;
+        let old = login.tokens_named(&name)?;
+        if !old.is_empty()
+            && !confirm(&format!(
+                "You already have a token named \"{name}\". Replace it?"
+            ))?
+        {
+            continue;
+        }
+        let token = login.create_token(&name)?;
+        for id in old {
+            if let Err(e) = login.delete_token(&id) {
+                eprintln!(
+                    "  • Warning: couldn't delete the old token ({e}); delete it in the dashboard"
+                );
+            }
+        }
+        eprintln!("  • Token \"{name}\" created");
+        return Ok(token);
+    }
+}
+
+fn choose_account(api: &CfApi) -> Result<String> {
+    let accounts = api.accounts()?;
+    match accounts.len() {
+        0 => bail!("the token can't see any Cloudflare account"),
+        1 => Ok(accounts[0].id.clone()),
+        _ => {
+            for (i, a) in accounts.iter().enumerate() {
+                eprintln!("  {}) {}", i + 1, a.name);
+            }
+            let n: usize = ask("Which account?", Some("1"))?
+                .parse()
+                .context("invalid number")?;
+            Ok(accounts
+                .get(n.wrapping_sub(1))
+                .context("option out of range")?
+                .id
+                .clone())
+        }
+    }
+}
+
+/// Picks the domain: one on the account, a new one or none (temporary URL).
+/// Returns the zone and the full hostname. `login` creates new domains.
+fn choose_domain(
+    api: &CfApi,
+    login: Option<&CfApi>,
+    hostname: Option<&str>,
+) -> Result<Option<(Zone, String)>> {
+    let zones = api.zones()?;
     if let Some(h) = hostname {
         let z = zones
             .iter()
             .filter(|z| h == z.name || h.ends_with(&format!(".{}", z.name)))
             .max_by_key(|z| z.name.len())
             .with_context(|| format!("{h} doesn't belong to any of your domains"))?;
-        return Ok((z.clone(), h.to_string()));
+        return Ok(Some((z.clone(), h.to_string())));
     }
-    let zone = if zones.len() == 1 {
-        eprintln!("Domain: {}", zones[0].name);
-        zones[0].clone()
-    } else {
-        for (i, z) in zones.iter().enumerate() {
-            eprintln!("  {}) {}", i + 1, z.name);
+    for (i, z) in zones.iter().enumerate() {
+        eprintln!("  {}) {}", i + 1, z.name);
+    }
+    eprintln!("  n) Add a domain you own to Cloudflare");
+    eprintln!("  0) No domain: temporary URL that changes every time the server starts");
+    let choice = ask(
+        "Which domain should BreviKey use?",
+        Some(if zones.is_empty() { "0" } else { "1" }),
+    )?;
+    let zone = match choice.as_str() {
+        "0" => return Ok(None),
+        "n" | "N" => {
+            let name = ask("Domain (e.g. mydomain.com)", None)?;
+            let account = choose_account(api)?;
+            let (zone, ns) = login
+                .unwrap_or(api)
+                .create_zone(&account, &name)
+                .context("couldn't add the domain")?;
+            eprintln!(
+                "  • {name} added. At your registrar, change its nameservers to:\n      {}\n    \
+                 BreviKey will answer there once Cloudflare activates it (usually minutes, up to 24 h).",
+                ns.join("\n      ")
+            );
+            zone
         }
-        let n: usize = ask("Which domain should we use?", Some("1"))?
-            .parse()
-            .context("invalid number")?;
-        zones
-            .get(n.wrapping_sub(1))
+        n => zones
+            .get(
+                n.parse::<usize>()
+                    .context("invalid option")?
+                    .wrapping_sub(1),
+            )
             .cloned()
-            .context("option out of range")?
+            .context("option out of range")?,
     };
     let sub = ask("Subdomain for BreviKey", Some("keys"))?;
     let host = if sub.is_empty() {
@@ -115,7 +249,7 @@ fn choose_zone(zones: &[Zone], hostname: Option<&str>) -> Result<(Zone, String)>
     } else {
         format!("{sub}.{}", zone.name)
     };
-    Ok((zone, host))
+    Ok(Some((zone, host)))
 }
 
 pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
@@ -145,49 +279,53 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
 
     // 2. Cloudflare account
     step(2, total, "Connect your Cloudflare account");
-    let token = match args.cf_token {
-        Some(t) => Zeroizing::new(t),
+    let (token, login) = match args.cf_token {
+        Some(t) => (Zeroizing::new(t), None),
         None => {
-            let url = cloudflare::token_template_url();
-            eprintln!(
-                "Let's create a token with just the permissions needed. Cloudflare will open in your browser:\n\
-                 sign in, review the permissions and click \"Continue to summary\" → \"Create Token\".\n"
-            );
-            if !open_browser(&url) {
-                eprintln!("Open this link in your browser:\n\n  {url}\n");
-            }
             if !std::io::stdin().is_terminal() {
                 bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode");
             }
-            Zeroizing::new(rpassword::prompt_password("Paste the token you created: ")?)
+            let login = CfApi::new(&cloudflare_login()?);
+            (create_api_token(&login)?, Some(login))
         }
     };
     let api = CfApi::new(&token);
-    api.verify().context("the token isn't valid")?;
-    let zones = api.zones()?;
-    let (zone, hostname) = choose_zone(&zones, args.hostname.as_deref())?;
+    let token_id = api.verify().context("the token isn't valid")?;
 
-    // 3. Cloudflare resources
-    step(
-        3,
-        total,
-        &format!("Setting up {hostname} (R2, tunnel, DNS, Access)"),
-    );
-    let opts = SetupOptions {
-        account_id: zone.account_id.clone(),
-        zone,
-        hostname: hostname.clone(),
-        bucket: args.bucket,
-        local_port: args.port,
-        access: !args.no_access,
+    // 3. Domain and Cloudflare resources
+    step(3, total, "Domain");
+    let (cloud, backup) = match choose_domain(&api, login.as_ref(), args.hostname.as_deref())? {
+        Some((zone, hostname)) => {
+            eprintln!("Setting up {hostname} (R2, tunnel, DNS, Access)");
+            let opts = SetupOptions {
+                account_id: zone.account_id.clone(),
+                zone,
+                hostname,
+                bucket: args.bucket,
+                local_port: args.port,
+                access: !args.no_access,
+            };
+            let res = api.run_setup(&opts, |m| eprintln!("  • {m}"))?;
+            (Some(res.cloud), res.backup)
+        }
+        None => {
+            let account = choose_account(&api)?;
+            eprintln!("  • Creating R2 bucket \"{}\"…", args.bucket);
+            let backup = api
+                .setup_backup(&account, &args.bucket, &token_id)
+                .inspect_err(|e| {
+                    eprintln!("  • Warning: couldn't set up R2 ({e}). You can configure it later.")
+                })
+                .ok();
+            (None, backup)
+        }
     };
-    let res = api.run_setup(&opts, |m| eprintln!("  • {m}"))?;
-    vault.set_cloud_setup(Some(res.cloud.clone()))?;
+    vault.set_cloud_setup(cloud.clone())?;
     let keep_s3 = matches!(vault.backup_config()?, Some(BackupConfig::AwsS3 { .. }));
     if keep_s3 {
         eprintln!("  • Keeping your AWS S3 backup (the R2 bucket is created but unused)");
     }
-    if let Some(b) = res.backup.filter(|_| !keep_s3) {
+    if let Some(b) = backup.filter(|_| !keep_s3) {
         vault.set_backup_config(Some(b.clone()))?;
         eprintln!("  • R2 backup configured");
         match brevikey_core::backup::BackupClient::new(&b)
@@ -216,6 +354,17 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
 
     // 5. First agent
     step(5, total, "Connect an agent");
+    let Some(cloud) = cloud else {
+        if j {
+            print_json(&json!({"ok": true, "url": null}));
+        } else {
+            println!(
+                "\n✅ All set. Without a domain the URL changes every time the server starts:\n\
+                 turn it on with `brevikey server on` and it will give you the command for remote machines."
+            );
+        }
+        return Ok(());
+    };
     let agent = match args.agent {
         Some(a) => Some(a),
         None if std::io::stdin().is_terminal() => {
@@ -227,8 +376,8 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
         None => None,
     };
-    let url = res.cloud.public_url();
-    let cf = res.cloud.cf_access();
+    let url = cloud.public_url();
+    let cf = cloud.cf_access();
     if let Some(name) = agent {
         let (info, plain) = vault.create_token(&name, brevikey_core::Scope::ReadWrite)?;
         print_connection(&Connection::new(&url, &plain, cf), Some((&info, &plain)), j)?;

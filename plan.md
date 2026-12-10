@@ -61,8 +61,10 @@ Already created in your Cloudflare account: the R2 bucket `brevikey-backups`, th
 
 ## 3. Pending development
 
-- [ ] 🤝 **Cloudflare OAuth login** (PKCE) instead of pasting a token. Requires you to
-      register an OAuth client in Cloudflare and send me the client id; I'll code the rest.
+- [ ] 🙋 **Cloudflare OAuth login** (PKCE) instead of pasting a token: coded in `brevikey setup`.
+      Missing: register the OAuth client in Cloudflare (public, PKCE, redirect
+      `http://127.0.0.1:7879/callback`, scopes `user-api-tokens.write zone.write`) and put its id
+      in `OAUTH_CLIENT_ID` (`cloudflare.rs`). The desktop app still uses the pre-filled token link.
 - [x] 🤖 **AWS S3 as a backup destination**. Today `brevikey backup config s3` and the GUI show
       it as "coming soon" (`model.rs`). It's mostly reusing the R2 S3 client with a different
       URL and region.
