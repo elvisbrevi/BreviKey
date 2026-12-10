@@ -127,16 +127,10 @@ fn listen_for_login(state: &str) -> Option<std::sync::mpsc::Receiver<String>> {
             if !path.starts_with("/callback") || !path.contains(&state) {
                 continue;
             }
-            let page = if path.contains("error=") {
-                "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
-                 <h1>Not authorized</h1><p>Go back to the terminal.</p>"
-            } else {
-                "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
-                 <h1>Done</h1><p>Go back to the terminal and press Enter.</p>"
-            };
+            let page = callback_page(!path.contains("error="));
             let _ = write!(
                 conn,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                 page.len()
             );
             eprintln!("\n  Cloudflare answered. Press Enter to continue.");
@@ -146,6 +140,70 @@ fn listen_for_login(state: &str) -> Option<std::sync::mpsc::Receiver<String>> {
     });
     Some(rx)
 }
+
+/// Page the browser shows when it comes back from the login, in the landing's style.
+fn callback_page(ok: bool) -> String {
+    let (kind, icon, title, text) = if ok {
+        (
+            "ok",
+            "✓",
+            "You're signed in",
+            "Go back to the terminal and press Enter to finish the setup.",
+        )
+    } else {
+        (
+            "bad",
+            "✕",
+            "Not authorized",
+            "Cloudflare didn't authorize BreviKey. Go back to the terminal to try again.",
+        )
+    };
+    CALLBACK_PAGE
+        .replace("{kind}", kind)
+        .replace("{icon}", icon)
+        .replace("{title}", title)
+        .replace("{text}", text)
+}
+
+const CALLBACK_PAGE: &str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>BreviKey · {title}</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔐</text></svg>">
+<style>
+  :root { --bg: #ffffff; --fg: #0e0d1a; --muted: #5d5b72; --card: #f4f3fb; --line: #e4e2f1;
+    --accent: #6b5cff; --accent-2: #19b6c9; --bad: #e5484d; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #07070f; --fg: #eeedf8; --muted: #a09eb8; --card: #12111f; --line: #24223a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg);
+    background: radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%) var(--bg); }
+  .bad { --accent: var(--bad); --accent-2: #f0738a; }
+  main { width: 100%; max-width: 440px; text-align: center; padding: 36px 32px; border-radius: 16px;
+    background: var(--card); border: 1px solid var(--line);
+    box-shadow: 0 30px 80px -20px color-mix(in srgb, var(--accent) 45%, transparent); }
+  .logo { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; margin-bottom: 26px; }
+  .icon { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 50%;
+    font-size: 30px; font-weight: 700; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+  h1 { font-size: 28px; line-height: 1.15; letter-spacing: -0.03em; margin: 0 0 10px; }
+  p { margin: 0; color: var(--muted); }
+  .hint { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; }
+</style>
+<body class="{kind}">
+<main>
+  <div class="logo">🔐 BreviKey</div>
+  <div class="icon" aria-hidden="true">{icon}</div>
+  <h1>{title}</h1>
+  <p>{text}</p>
+  <p class="hint">You can close this tab.</p>
+</main>
+</body>
+</html>
+"#;
 
 /// Signs in to Cloudflare in the browser. Returns a short-lived token.
 fn cloudflare_login() -> Result<Zeroizing<String>> {
