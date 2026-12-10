@@ -62,9 +62,9 @@ brevikey setup
 ```
 
 1. Creates the vault and asks for the master password.
-2. Gives you a link to sign in to Cloudflare and allow BreviKey to create its API token. If the
-   browser is on another computer (a server over SSH), it ends on a page that doesn't load: paste
-   that page's address in the terminal. Then choose the token's name (`brevikey` by default); the
+2. Opens Cloudflare in your browser to sign in and allow BreviKey to create its API token. Without
+   a browser (a server over SSH) it shows the link instead: open it on any computer, and when it
+   ends on a page that doesn't load, paste that page's address in the terminal. Then choose the token's name (`brevikey` by default); the
    wizard creates it with exactly the permissions needed (and replaces an old one with that name).
 3. Pick a domain already on your account, add a new one (the wizard tells you which nameservers to
    set at your registrar) or go without a domain (temporary URL that changes on every start). With

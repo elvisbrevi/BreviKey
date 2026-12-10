@@ -67,6 +67,14 @@ fn ask(prompt: &str, default: Option<&str>) -> Result<String> {
 }
 
 fn open_browser(url: &str) -> bool {
+    // Over SSH or without a graphical session there's no browser in front of the user,
+    // and xdg-open could start a text browser that hangs the terminal.
+    let env = |k| std::env::var_os(k).is_some();
+    if env("SSH_CONNECTION")
+        || (cfg!(all(unix, not(target_os = "macos"))) && !env("DISPLAY") && !env("WAYLAND_DISPLAY"))
+    {
+        return false;
+    }
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
@@ -125,15 +133,17 @@ fn listen_for_login() -> std::sync::mpsc::Receiver<String> {
 fn cloudflare_login() -> Result<Zeroizing<String>> {
     let login = cloudflare::OAuthLogin::new();
     let rx = listen_for_login();
-    eprintln!(
-        "Sign in to Cloudflare and allow BreviKey to create its API token:\n\n  {}\n",
-        login.url
-    );
-    open_browser(&login.url);
-    eprintln!(
-        "If the browser is on another computer, it will end on a page that doesn't load:\n\
-         copy that page's address and paste it here."
-    );
+    if open_browser(&login.url) {
+        eprintln!(
+            "Sign in to Cloudflare in the browser that just opened and allow BreviKey to create its API token."
+        );
+    } else {
+        eprintln!(
+            "Open this link in a browser, sign in to Cloudflare and allow BreviKey to create its API token:\n\n  {}\n\n\
+             If it ends on a page that doesn't load, copy that page's address and paste it here.",
+            login.url
+        );
+    }
     let redirect = loop {
         let line = ask("Address (or Enter once signed in)", None)?;
         if !line.is_empty() {
