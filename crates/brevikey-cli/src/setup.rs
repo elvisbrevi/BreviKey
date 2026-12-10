@@ -133,6 +133,9 @@ fn listen_for_login(state: &str) -> Option<std::sync::mpsc::Receiver<String>> {
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                 page.len()
             );
+            // Close cleanly: unread request bytes would make the browser see a reset, not the page.
+            let _ = conn.shutdown(std::net::Shutdown::Write);
+            let _ = std::io::copy(&mut conn, &mut std::io::sink());
             eprintln!("\n  Cloudflare answered. Press Enter to continue.");
             let _ = tx.send(path.to_string());
             return;
@@ -147,7 +150,7 @@ fn callback_page(ok: bool) -> String {
         (
             "ok",
             "✓",
-            "You're signed in",
+            "Almost done",
             "Go back to the terminal and press Enter to finish the setup.",
         )
     } else {
@@ -204,6 +207,29 @@ const CALLBACK_PAGE: &str = r#"<!doctype html>
 </body>
 </html>
 "#;
+
+/// Retries `f` for up to `secs` seconds while its error is `transient`: a token that was
+/// just created takes a while to be accepted by `service`.
+fn retry_new_token<T>(
+    secs: u64,
+    service: &str,
+    transient: impl Fn(&brevikey_core::Error) -> bool,
+    mut f: impl FnMut() -> brevikey_core::Result<T>,
+) -> brevikey_core::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut told = false;
+    loop {
+        match f() {
+            Err(e) if transient(&e) && std::time::Instant::now() < deadline => {
+                if !std::mem::replace(&mut told, true) {
+                    eprintln!("  • Waiting for {service} to accept the new token…");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            res => return res,
+        }
+    }
+}
 
 /// Signs in to Cloudflare in the browser. Returns a short-lived token.
 fn cloudflare_login() -> Result<Zeroizing<String>> {
@@ -415,16 +441,9 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
     };
     let api = CfApi::new(&token);
-    // A token that was just created can take a few seconds to be accepted.
-    let mut tries = if login.is_some() { 5 } else { 1 };
-    let token_id = loop {
-        tries -= 1;
-        match api.verify() {
-            Ok(id) => break id,
-            Err(_) if tries > 0 => std::thread::sleep(std::time::Duration::from_secs(2)),
-            Err(e) => return Err(e).context("the token isn't valid"),
-        }
-    };
+    let wait = if login.is_some() { 30 } else { 0 };
+    let token_id = retry_new_token(wait, "Cloudflare", |_| true, || api.verify())
+        .context("the token isn't valid")?;
 
     // 3. Domain and Cloudflare resources
     step(3, total, "Domain");
@@ -474,22 +493,16 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     if let Some(b) = backup.filter(|_| !keep_s3) {
         vault.set_backup_config(Some(b.clone()))?;
         eprintln!("  • R2 backup configured");
-        // R2 can take a minute to accept the keys of a token that was just created.
-        let mut tries = if login.is_some() { 12 } else { 1 };
-        let first = loop {
-            tries -= 1;
-            match brevikey_core::backup::BackupClient::new(&b)
-                .and_then(|c| c.upload(&vault.encrypted_bytes()?))
-            {
-                Err(_) if tries > 0 => {
-                    if tries == 10 {
-                        eprintln!("  • Waiting for R2 to accept the new token…");
-                    }
-                    std::thread::sleep(std::time::Duration::from_secs(5));
-                }
-                res => break res,
-            }
-        };
+        // Seen live: R2 answers 401 for about a minute to the keys of a token just created.
+        let first = brevikey_core::backup::BackupClient::new(&b).and_then(|c| {
+            let bytes = vault.encrypted_bytes()?;
+            retry_new_token(
+                120,
+                "R2",
+                |e| e.to_string().contains("401"),
+                || c.upload(&bytes),
+            )
+        });
         match first {
             Ok(k) => eprintln!("  • First backup uploaded: {k}"),
             Err(e) => eprintln!(
@@ -658,4 +671,43 @@ pub fn start_tunnel(cloud: &CloudSetup) -> Result<TunnelGuard> {
         .context("couldn't start cloudflared")?;
     eprintln!("Cloudflare Tunnel active: {}/mcp", cloud.public_url());
     Ok(TunnelGuard(child))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_page_fills_every_placeholder() {
+        for (ok, title) in [(true, "Almost done"), (false, "Not authorized")] {
+            let page = callback_page(ok);
+            assert!(page.contains(title));
+            for p in ["{kind}", "{icon}", "{title}", "{text}"] {
+                assert!(!page.contains(p), "{p} left in the page");
+            }
+        }
+    }
+
+    #[test]
+    fn retry_stops_on_permanent_errors_and_after_success() {
+        let is_401 = |e: &brevikey_core::Error| e.to_string().contains("401");
+        let mut calls = 0;
+        let r: brevikey_core::Result<()> = retry_new_token(60, "R2", is_401, || {
+            calls += 1;
+            Err(brevikey_core::Error::Backup("http status: 403".into()))
+        });
+        assert!(r.is_err());
+        assert_eq!(calls, 1);
+
+        let mut calls = 0;
+        let r = retry_new_token(60, "R2", is_401, || {
+            calls += 1;
+            if calls < 2 {
+                Err(brevikey_core::Error::Backup("http status: 401".into()))
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(r.unwrap(), 2);
+    }
 }
