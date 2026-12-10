@@ -416,9 +416,23 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     if let Some(b) = backup.filter(|_| !keep_s3) {
         vault.set_backup_config(Some(b.clone()))?;
         eprintln!("  • R2 backup configured");
-        match brevikey_core::backup::BackupClient::new(&b)
-            .and_then(|c| c.upload(&vault.encrypted_bytes()?))
-        {
+        // R2 can take a minute to accept the keys of a token that was just created.
+        let mut tries = if login.is_some() { 12 } else { 1 };
+        let first = loop {
+            tries -= 1;
+            match brevikey_core::backup::BackupClient::new(&b)
+                .and_then(|c| c.upload(&vault.encrypted_bytes()?))
+            {
+                Err(_) if tries > 0 => {
+                    if tries == 10 {
+                        eprintln!("  • Waiting for R2 to accept the new token…");
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(5));
+                }
+                res => break res,
+            }
+        };
+        match first {
             Ok(k) => eprintln!("  • First backup uploaded: {k}"),
             Err(e) => eprintln!(
                 "  • Warning: the first backup failed ({e}); retry with `brevikey backup now`"
