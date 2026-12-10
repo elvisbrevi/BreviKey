@@ -271,47 +271,62 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
     Ok(login.finish(&redirect)?)
 }
 
-/// Whether a token name can be reused: only if every token with that name is the one this
-/// vault uses (`mine`), so tokens of other installs or tools are never replaced.
-fn name_is_ours(same_name: &[String], mine: Option<&str>) -> bool {
-    same_name.iter().all(|id| Some(id.as_str()) == mine)
-}
-
-/// Creates the API token BreviKey keeps (backups and setup). Returns it with the ids of
-/// this vault's old token (`mine`) if it had the same name, to delete once it's unused.
-fn create_api_token(login: &CfApi, mine: Option<&str>) -> Result<(Zeroizing<String>, Vec<String>)> {
-    // Cloudflare leaves this scope off on the login page unless the user turns it on.
-    let forbidden = |e: brevikey_core::Error| {
-        match e {
+/// Creates the API token BreviKey keeps for R2 backups. Returns its id and value.
+fn create_api_token(login: &CfApi) -> Result<(String, Zeroizing<String>)> {
+    let name = ask("Name of the API token to create", Some("brevikey"))?;
+    let (id, token) = login.create_token(&name).map_err(|e| match e {
+        // Cloudflare leaves this scope off on the login page unless the user turns it on.
         brevikey_core::Error::CloudApi { status: 403, message, .. } => anyhow::anyhow!(
             "Cloudflare didn't let BreviKey create the token ({message}). On the login page, turn on \
              \"API Tokens Write\" (under Sensitive scopes) and run the wizard again"
         ),
         e => e.into(),
+    })?;
+    eprintln!("  • Token \"{name}\" created");
+    Ok((id, token))
+}
+
+/// The token this run created. Deleted when dropped unless `keep` is set: the setup
+/// failed midway or the vault's backups don't use it, so nothing else would.
+struct CreatedToken<'a> {
+    login: &'a CfApi,
+    id: String,
+    keep: bool,
+}
+
+impl Drop for CreatedToken<'_> {
+    fn drop(&mut self) {
+        if !self.keep {
+            match self.login.delete_token(&self.id) {
+                Ok(()) => {
+                    eprintln!("  • Deleted the API token created in this run: nothing uses it")
+                }
+                Err(e) => eprintln!(
+                    "  • Warning: couldn't delete the unused API token created in this run ({e}); \
+                     delete it in the dashboard"
+                ),
+            }
+        }
     }
-    };
-    let mut default = "brevikey".to_string();
-    loop {
-        let name = ask("Name of the API token to create", Some(&default))?;
-        if name.is_empty() {
-            continue;
-        }
-        let old = login.tokens_named(&name).map_err(forbidden)?;
-        if !name_is_ours(&old, mine) {
-            eprintln!(
-                "You already have a token named \"{name}\" that this vault doesn't use: BreviKey \
-                 won't touch it (if nothing uses it, delete it in the dashboard). Choose another name."
-            );
-            default = format!("{name}-2");
-            continue;
-        }
-        if !old.is_empty() {
-            eprintln!("  • Replacing this vault's previous token \"{name}\"");
-        }
-        let token = login.create_token(&name).map_err(forbidden)?;
-        eprintln!("  • Token \"{name}\" created");
-        return Ok((token, old));
-    }
+}
+
+/// Id of the Cloudflare token the vault's R2 backups use (the R2 access key id is the token id).
+fn r2_token_id(vault: &mut Vault) -> Result<Option<String>> {
+    Ok(match vault.backup_config()? {
+        Some(BackupConfig::CloudflareR2 { access_key_id, .. }) => Some(access_key_id),
+        _ => None,
+    })
+}
+
+/// After the setup: whether to keep the new token (backups use it) and which previous
+/// token of this vault it replaced, to offer deleting it.
+fn token_outcome<'a>(
+    new: &str,
+    before: Option<&'a str>,
+    after: Option<&str>,
+) -> (bool, Option<&'a str>) {
+    let keep = after == Some(new);
+    (keep, before.filter(|b| keep && *b != new))
 }
 
 /// Asks until the answer is one of `options` (compared ignoring case).
@@ -443,21 +458,27 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
 
     // 2. Cloudflare account
     step(2, total, "Connect your Cloudflare account");
-    // The R2 access key id is the id of the token the vault's backups use.
-    let mine = match vault.backup_config()? {
-        Some(BackupConfig::CloudflareR2 { access_key_id, .. }) => Some(access_key_id),
-        _ => None,
-    };
-    let (token, login, old_tokens) = match args.cf_token {
-        Some(t) => (Zeroizing::new(t), None, vec![]),
-        None => {
-            if !std::io::stdin().is_terminal() {
-                bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode");
-            }
-            let login = CfApi::new(&cloudflare_login()?);
-            let (token, old) = create_api_token(&login, mine.as_deref())?;
-            (token, Some(login), old)
+    let login = match args.cf_token {
+        Some(_) => None,
+        None if !std::io::stdin().is_terminal() => {
+            bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode")
         }
+        None => Some(CfApi::new(&cloudflare_login()?)),
+    };
+    let before = r2_token_id(&mut vault)?;
+    let mut created = None;
+    let token = match (args.cf_token, &login) {
+        (Some(t), _) => Zeroizing::new(t),
+        (None, Some(login)) => {
+            let (id, token) = create_api_token(login)?;
+            created = Some(CreatedToken {
+                login,
+                id,
+                keep: false,
+            });
+            token
+        }
+        (None, None) => unreachable!("the login runs without --cf-token"),
     };
     let api = CfApi::new(&token);
     let wait = if login.is_some() { 30 } else { 0 };
@@ -530,22 +551,26 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
     }
 
-    // This vault's previous token goes once its backups use the new one.
-    if let Some(login) = &login {
-        let in_use = match vault.backup_config()? {
-            Some(BackupConfig::CloudflareR2 { access_key_id, .. }) => Some(access_key_id),
-            _ => None,
-        };
-        for id in old_tokens {
-            if in_use.as_deref() == Some(id.as_str()) {
-                eprintln!("  • The old token stays: your backups still use it");
-            } else if let Err(e) = login.delete_token(&id) {
-                eprintln!(
-                    "  • Warning: couldn't delete the old token ({e}); delete it in the dashboard"
-                );
+    if let Some(created) = &mut created {
+        let after = r2_token_id(&mut vault)?;
+        let (keep, old) = token_outcome(&created.id, before.as_deref(), after.as_deref());
+        created.keep = keep;
+        // A copy of this vault restored elsewhere may still use the old token: ask first.
+        if let Some(old) = old {
+            if crate::confirm(
+                "Delete the API token this vault used before? (an install restored from \
+                 this vault's backups would need `brevikey setup` again)",
+            )? {
+                match created.login.delete_token(old) {
+                    Ok(()) => eprintln!("  • Previous token deleted"),
+                    Err(e) => eprintln!(
+                        "  • Warning: couldn't delete the previous token ({e}); delete it in the dashboard"
+                    ),
+                }
             }
         }
     }
+    drop(created);
 
     // 4. cloudflared
     step(4, total, "cloudflared connector");
@@ -697,13 +722,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_this_vaults_token_name_is_reused() {
-        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert!(name_is_ours(&[], None));
-        assert!(name_is_ours(&ids(&["t1"]), Some("t1")));
-        assert!(!name_is_ours(&ids(&["t1"]), None));
-        assert!(!name_is_ours(&ids(&["t2"]), Some("t1")));
-        assert!(!name_is_ours(&ids(&["t1", "t2"]), Some("t1")));
+    fn token_outcome_keeps_only_a_used_token_and_offers_the_old_one() {
+        // Backups moved to the new token: keep it, offer deleting the previous one.
+        assert_eq!(
+            token_outcome("new", Some("old"), Some("new")),
+            (true, Some("old"))
+        );
+        // First setup: nothing to replace.
+        assert_eq!(token_outcome("new", None, Some("new")), (true, None));
+        // Backups don't use it (S3, R2 failed): drop it and never touch the old one.
+        assert_eq!(
+            token_outcome("new", Some("old"), Some("old")),
+            (false, None)
+        );
+        assert_eq!(token_outcome("new", None, None), (false, None));
     }
 
     #[test]

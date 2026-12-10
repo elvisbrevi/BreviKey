@@ -94,14 +94,9 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
             {"id": "g-zone", "name": "Zone Read", "scopes": ["com.cloudflare.api.account.zone"]},
             {"id": "g-dns", "name": "DNS Write", "scopes": ["com.cloudflare.api.account.zone"]}
         ])),
-        ("GET", "/user/tokens") => ok(json!([
-            {"id": "old1", "name": "BreviKey"},
-            {"id": "other1", "name": "wrangler"}
-        ])),
         ("POST", "/user/tokens") => {
             ok(json!({"id": "new1", "name": body["name"], "value": "new-token-value"}))
         }
-        ("DELETE", "/user/tokens/old1") => ok(json!({"id": "old1"})),
         ("POST", "/accounts/acc1/r2/buckets") => ok(json!({"name": body["name"]})),
         ("GET", "/accounts/acc1/cfd_tunnel") => ok(json!([])),
         ("POST", "/accounts/acc1/cfd_tunnel") => {
@@ -137,17 +132,16 @@ async fn mock_api() -> (String, Log) {
 #[tokio::test(flavor = "multi_thread")]
 async fn token_and_domain_against_mock_api() {
     let (base, log) = mock_api().await;
-    let ((value, old, ns), zone) = tokio::task::spawn_blocking(move || {
+    let ((id, value, ns), zone) = tokio::task::spawn_blocking(move || {
         let api = CfApi::with_base("cf-test-token", &base);
-        let old = api.tokens_named("brevikey").unwrap();
-        let value = api.create_token("brevikey").unwrap();
+        let (id, value) = api.create_token("brevikey").unwrap();
         let (zone, ns) = api.create_zone("acc1", "new.com").unwrap();
-        ((value.to_string(), old, ns), zone)
+        ((id, value.to_string(), ns), zone)
     })
     .await
     .unwrap();
+    assert_eq!(id, "new1");
     assert_eq!(value, "new-token-value");
-    assert_eq!(old, vec!["old1".to_string()]);
     assert_eq!(zone.id, "z9");
     assert_eq!(zone.account_id, "acc1");
     assert_eq!(ns.len(), 2);
