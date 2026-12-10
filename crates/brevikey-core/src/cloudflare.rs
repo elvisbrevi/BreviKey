@@ -89,6 +89,11 @@ impl OAuthLogin {
         }
     }
 
+    /// Random value that ties the redirect to this login.
+    pub fn state(&self) -> &str {
+        &self.state
+    }
+
     /// Code sent back by Cloudflare in the redirect (full URL or just its path).
     fn code(&self, redirect: &str) -> Result<String> {
         let u = url::Url::parse(OAUTH_REDIRECT)
@@ -365,15 +370,11 @@ impl CfApi {
         self.list("/accounts?per_page=50")
     }
 
-    /// Domains on the account, including the ones still waiting for their nameservers.
+    /// Active domains on the account.
     pub fn zones(&self) -> Result<Vec<Zone>> {
-        let v = self.call("GET", "/zones?per_page=50", None)?;
+        let v = self.call("GET", "/zones?per_page=50&status=active", None)?;
         let arr = v.as_array().cloned().unwrap_or_default();
-        Ok(arr
-            .iter()
-            .filter(|z| matches!(z["status"].as_str(), Some("active" | "pending")))
-            .filter_map(zone)
-            .collect())
+        Ok(arr.iter().filter_map(zone).collect())
     }
 
     /// Adds a domain to the account. Returns it with the nameservers to set at the registrar.
@@ -394,12 +395,21 @@ impl CfApi {
 
     /// Ids of the user's API tokens with this name (ignoring case).
     pub fn tokens_named(&self, name: &str) -> Result<Vec<String>> {
-        let tokens: Vec<Named> = self.list("/user/tokens?per_page=50")?;
-        Ok(tokens
-            .into_iter()
-            .filter(|t| t.name.eq_ignore_ascii_case(name))
-            .map(|t| t.id)
-            .collect())
+        let mut ids = Vec::new();
+        for page in 1.. {
+            let tokens: Vec<Named> = self.list(&format!("/user/tokens?per_page=50&page={page}"))?;
+            let last = tokens.len() < 50;
+            ids.extend(
+                tokens
+                    .into_iter()
+                    .filter(|t| t.name.eq_ignore_ascii_case(name))
+                    .map(|t| t.id),
+            );
+            if last {
+                break;
+            }
+        }
+        Ok(ids)
     }
 
     pub fn delete_token(&self, id: &str) -> Result<()> {

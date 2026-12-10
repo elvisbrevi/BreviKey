@@ -74,8 +74,7 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
         ("PUT", "/accounts/acc1/access/policies/pol1") => ok(json!({"id": "pol1"})),
         ("GET", "/user/tokens/verify") => ok(json!({"id": "tok123", "status": "active"})),
         ("GET", "/zones") => ok(json!([
-            {"id": "z1", "name": "example.com", "status": "active", "account": {"id": "acc1", "name": "My account"}},
-            {"id": "z2", "name": "gone.com", "status": "moved", "account": {"id": "acc1", "name": "My account"}}
+            {"id": "z1", "name": "example.com", "status": "active", "account": {"id": "acc1", "name": "My account"}}
         ])),
         ("POST", "/zones") => ok(json!({
             "id": "z9", "name": body["name"], "status": "pending", "account": {"id": body["account"]["id"]},

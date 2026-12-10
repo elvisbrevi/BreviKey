@@ -75,62 +75,77 @@ fn open_browser(url: &str) -> bool {
     let mut cmd = if cfg!(target_os = "macos") {
         std::process::Command::new("open")
     } else if cfg!(windows) {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]);
+        // Not `cmd /C start`: cmd would split the URL at every `&`.
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
         c
     } else {
         std::process::Command::new("xdg-open")
     };
-    cmd.arg(url)
+    let Ok(mut child) = cmd
+        .arg(url)
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+        .spawn()
+    else {
+        return false;
+    };
+    // Some xdg-open fallbacks run the browser in the foreground: still running means it opened.
+    for _ in 0..20 {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => return false,
+        }
+    }
+    true
 }
 
-/// Waits in the background for the browser to come back from the login and
-/// sends the requested path (`/callback?code=…`).
-fn listen_for_login() -> std::sync::mpsc::Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+/// Waits in the background for the browser to come back from this login (the
+/// `state` must match) and sends the requested path (`/callback?code=…`).
+/// `None` if the port is taken: the user pastes the address instead.
+fn listen_for_login(state: &str) -> Option<std::sync::mpsc::Receiver<String>> {
     let addr = cloudflare::OAUTH_REDIRECT
         .trim_start_matches("http://")
         .split('/')
         .next()
         .unwrap_or_default();
-    // Port taken: the user pastes the address instead.
-    if let Ok(listener) = std::net::TcpListener::bind(addr) {
-        std::thread::spawn(move || {
-            for mut conn in listener.incoming().flatten() {
-                let mut buf = [0u8; 4096];
-                let n = std::io::Read::read(&mut conn, &mut buf).unwrap_or(0);
-                let req = String::from_utf8_lossy(&buf[..n]);
-                let Some(path) = req.split_whitespace().nth(1) else {
-                    continue;
-                };
-                if !path.starts_with("/callback") {
-                    continue;
-                }
-                let page = "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
-                            <h1>Done</h1><p>Go back to the terminal and press Enter.</p>";
-                let _ = write!(
-                    conn,
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
-                    page.len()
-                );
-                eprintln!("\n  ✓ Signed in. Press Enter to continue.");
-                let _ = tx.send(path.to_string());
-                return;
+    let listener = std::net::TcpListener::bind(addr).ok()?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    let state = format!("state={state}");
+    std::thread::spawn(move || {
+        for mut conn in listener.incoming().flatten() {
+            // Browsers open idle connections ahead of time: don't let one block the real one.
+            let _ = conn.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            let n = std::io::Read::read(&mut conn, &mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]);
+            let Some(path) = req.split_whitespace().nth(1) else {
+                continue;
+            };
+            if !path.starts_with("/callback") || !path.contains(&state) {
+                continue;
             }
-        });
-    }
-    rx
+            let page = "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
+                        <h1>Done</h1><p>Go back to the terminal and press Enter.</p>";
+            let _ = write!(
+                conn,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                page.len()
+            );
+            eprintln!("\n  ✓ Signed in. Press Enter to continue.");
+            let _ = tx.send(path.to_string());
+            return;
+        }
+    });
+    Some(rx)
 }
 
 /// Signs in to Cloudflare in the browser. Returns a short-lived token.
 fn cloudflare_login() -> Result<Zeroizing<String>> {
     let login = cloudflare::OAuthLogin::new();
-    let rx = listen_for_login();
-    if open_browser(&login.url) {
+    let rx = listen_for_login(login.state());
+    if rx.is_some() && open_browser(&login.url) {
         eprintln!(
             "Sign in to Cloudflare in the browser that just opened and allow BreviKey to create its API token."
         );
@@ -146,7 +161,7 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
         if !line.is_empty() {
             break line;
         }
-        if let Ok(path) = rx.try_recv() {
+        if let Some(path) = rx.as_ref().and_then(|rx| rx.try_recv().ok()) {
             break path;
         }
         eprintln!("The browser hasn't come back yet.");
@@ -154,29 +169,43 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
     Ok(login.finish(&redirect)?)
 }
 
-/// Creates the API token BreviKey keeps (backups and setup), replacing an old one with the same name.
-fn create_api_token(login: &CfApi) -> Result<Zeroizing<String>> {
+/// Creates the API token BreviKey keeps (backups and setup). Returns it with the
+/// ids of old tokens with the same name, to delete once the vault uses the new one.
+fn create_api_token(login: &CfApi) -> Result<(Zeroizing<String>, Vec<String>)> {
     loop {
         let name = ask("Name of the API token to create", Some("brevikey"))?;
         let old = login.tokens_named(&name)?;
         if !old.is_empty()
             && !confirm(&format!(
-                "You already have a token named \"{name}\". Replace it?"
+                "You already have a token named \"{name}\". Replace it? \
+                 (another BreviKey using it would lose its backups)"
             ))?
         {
             continue;
         }
         let token = login.create_token(&name)?;
-        for id in old {
-            if let Err(e) = login.delete_token(&id) {
-                eprintln!(
-                    "  • Warning: couldn't delete the old token ({e}); delete it in the dashboard"
-                );
-            }
-        }
         eprintln!("  • Token \"{name}\" created");
-        return Ok(token);
+        return Ok((token, old));
     }
+}
+
+/// Asks until the answer is one of `options` (compared ignoring case).
+fn ask_choice(prompt: &str, default: &str, options: &[String]) -> Result<String> {
+    loop {
+        let a = ask(prompt, Some(default))?;
+        if let Some(o) = options.iter().find(|o| o.eq_ignore_ascii_case(&a)) {
+            return Ok(o.clone());
+        }
+        if !std::io::stdin().is_terminal() {
+            bail!("invalid option \"{a}\" for: {prompt}");
+        }
+        eprintln!("Choose one of: {}", options.join(", "));
+    }
+}
+
+/// Numbers `1..=n` as strings, for [`ask_choice`].
+fn numbers(n: usize) -> Vec<String> {
+    (1..=n).map(|i| i.to_string()).collect()
 }
 
 fn choose_account(api: &CfApi) -> Result<String> {
@@ -184,24 +213,18 @@ fn choose_account(api: &CfApi) -> Result<String> {
     match accounts.len() {
         0 => bail!("the token can't see any Cloudflare account"),
         1 => Ok(accounts[0].id.clone()),
-        _ => {
+        n => {
             for (i, a) in accounts.iter().enumerate() {
                 eprintln!("  {}) {}", i + 1, a.name);
             }
-            let n: usize = ask("Which account?", Some("1"))?
-                .parse()
-                .context("invalid number")?;
-            Ok(accounts
-                .get(n.wrapping_sub(1))
-                .context("option out of range")?
-                .id
-                .clone())
+            let i: usize = ask_choice("Which account?", "1", &numbers(n))?.parse()?;
+            Ok(accounts[i - 1].id.clone())
         }
     }
 }
 
-/// Picks the domain: one on the account, a new one or none (temporary URL).
-/// Returns the zone and the full hostname. `login` creates new domains.
+/// Picks the domain: one on the account, a new one (only with `login`, whose
+/// token can add domains) or none (temporary URL). Returns the zone and the full hostname.
 fn choose_domain(
     api: &CfApi,
     login: Option<&CfApi>,
@@ -216,18 +239,20 @@ fn choose_domain(
             .with_context(|| format!("{h} doesn't belong to any of your domains"))?;
         return Ok(Some((z.clone(), h.to_string())));
     }
+    let mut options = numbers(zones.len());
     for (i, z) in zones.iter().enumerate() {
         eprintln!("  {}) {}", i + 1, z.name);
     }
-    eprintln!("  n) Add a domain you own to Cloudflare");
+    if login.is_some() {
+        eprintln!("  n) Add a domain you own to Cloudflare");
+        options.push("n".into());
+    }
     eprintln!("  0) No domain: temporary URL that changes every time the server starts");
-    let choice = ask(
-        "Which domain should BreviKey use?",
-        Some(if zones.is_empty() { "0" } else { "1" }),
-    )?;
-    let zone = match choice.as_str() {
+    options.push("0".into());
+    let default = if zones.is_empty() { "0" } else { "1" };
+    let zone = match ask_choice("Which domain should BreviKey use?", default, &options)?.as_str() {
         "0" => return Ok(None),
-        "n" | "N" => {
+        "n" => {
             let name = ask("Domain (e.g. mydomain.com)", None)?;
             let account = choose_account(api)?;
             let (zone, ns) = login
@@ -241,14 +266,7 @@ fn choose_domain(
             );
             zone
         }
-        n => zones
-            .get(
-                n.parse::<usize>()
-                    .context("invalid option")?
-                    .wrapping_sub(1),
-            )
-            .cloned()
-            .context("option out of range")?,
+        n => zones[n.parse::<usize>()? - 1].clone(),
     };
     let sub = ask("Subdomain for BreviKey", Some("keys"))?;
     let host = if sub.is_empty() {
@@ -286,14 +304,15 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
 
     // 2. Cloudflare account
     step(2, total, "Connect your Cloudflare account");
-    let (token, login) = match args.cf_token {
-        Some(t) => (Zeroizing::new(t), None),
+    let (token, login, old_tokens) = match args.cf_token {
+        Some(t) => (Zeroizing::new(t), None, vec![]),
         None => {
             if !std::io::stdin().is_terminal() {
                 bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode");
             }
             let login = CfApi::new(&cloudflare_login()?);
-            (create_api_token(&login)?, Some(login))
+            let (token, old) = create_api_token(&login)?;
+            (token, Some(login), old)
         }
     };
     let api = CfApi::new(&token);
@@ -327,7 +346,19 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
             (None, backup)
         }
     };
-    vault.set_cloud_setup(cloud.clone())?;
+    // Choosing no domain doesn't erase a fixed URL set up earlier.
+    let cloud = match cloud {
+        Some(c) => {
+            vault.set_cloud_setup(Some(c.clone()))?;
+            Some(c)
+        }
+        None => vault.cloud_setup()?.inspect(|c| {
+            eprintln!(
+                "  • Keeping the fixed URL set up earlier: {}",
+                c.public_url()
+            )
+        }),
+    };
     let keep_s3 = matches!(vault.backup_config()?, Some(BackupConfig::AwsS3 { .. }));
     if keep_s3 {
         eprintln!("  • Keeping your AWS S3 backup (the R2 bucket is created but unused)");
@@ -342,6 +373,23 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
             Err(e) => eprintln!(
                 "  • Warning: the first backup failed ({e}); retry with `brevikey backup now`"
             ),
+        }
+    }
+
+    // Old tokens with the same name go once the vault no longer uses them for backups.
+    if let Some(login) = &login {
+        let in_use = match vault.backup_config()? {
+            Some(BackupConfig::CloudflareR2 { access_key_id, .. }) => Some(access_key_id),
+            _ => None,
+        };
+        for id in old_tokens {
+            if in_use.as_deref() == Some(id.as_str()) {
+                eprintln!("  • The old token stays: your backups still use it");
+            } else if let Err(e) = login.delete_token(&id) {
+                eprintln!(
+                    "  • Warning: couldn't delete the old token ({e}); delete it in the dashboard"
+                );
+            }
         }
     }
 
