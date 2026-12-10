@@ -273,39 +273,26 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
 
 /// Creates the API token BreviKey keeps for R2 backups. Returns its id and value.
 fn create_api_token(login: &CfApi) -> Result<(String, Zeroizing<String>)> {
-    let name = ask("Name of the API token to create", Some("brevikey"))?;
-    let (id, token) = login.create_token(&name).map_err(|e| match e {
-        // Cloudflare leaves this scope off on the login page unless the user turns it on.
-        brevikey_core::Error::CloudApi { status: 403, message, .. } => anyhow::anyhow!(
-            "Cloudflare didn't let BreviKey create the token ({message}). On the login page, turn on \
-             \"API Tokens Write\" (under Sensitive scopes) and run the wizard again"
-        ),
-        e => e.into(),
-    })?;
-    eprintln!("  • Token \"{name}\" created");
-    Ok((id, token))
-}
-
-/// The token this run created. Deleted when dropped unless `keep` is set: the setup
-/// failed midway or the vault's backups don't use it, so nothing else would.
-struct CreatedToken<'a> {
-    login: &'a CfApi,
-    id: String,
-    keep: bool,
-}
-
-impl Drop for CreatedToken<'_> {
-    fn drop(&mut self) {
-        if !self.keep {
-            match self.login.delete_token(&self.id) {
-                Ok(()) => {
-                    eprintln!("  • Deleted the API token created in this run: nothing uses it")
-                }
-                Err(e) => eprintln!(
-                    "  • Warning: couldn't delete the unused API token created in this run ({e}); \
-                     delete it in the dashboard"
-                ),
+    loop {
+        let name = ask("Name of the API token to create", Some("brevikey"))?;
+        match login.create_token(&name) {
+            Ok((id, token)) => {
+                eprintln!("  • Token \"{name}\" created");
+                return Ok((id, token));
             }
+            // Cloudflare leaves this scope off on the login page unless the user turns it on.
+            Err(brevikey_core::Error::CloudApi {
+                status: 403,
+                message,
+                ..
+            }) => bail!(
+                "Cloudflare didn't let BreviKey create the token ({message}). On the login page, \
+                 turn on \"API Tokens Write\" (under Sensitive scopes) and run the wizard again"
+            ),
+            Err(e) if std::io::stdin().is_terminal() => {
+                eprintln!("Couldn't create \"{name}\": {e}")
+            }
+            Err(e) => return Err(e.into()),
         }
     }
 }
@@ -318,15 +305,30 @@ fn r2_token_id(vault: &mut Vault) -> Result<Option<String>> {
     })
 }
 
-/// After the setup: whether to keep the new token (backups use it) and which previous
-/// token of this vault it replaced, to offer deleting it.
-fn token_outcome<'a>(
-    new: &str,
-    before: Option<&'a str>,
-    after: Option<&str>,
-) -> (bool, Option<&'a str>) {
-    let keep = after == Some(new);
-    (keep, before.filter(|b| keep && *b != new))
+/// Tokens earlier setups created for this vault that its backups don't use, split into
+/// the one this run created (`new`, deleted without asking) and older ones (deleted
+/// only if the user agrees: a copy restored elsewhere may still use them).
+fn unused_setup_tokens(ours: &[String], new: &str, in_use: Option<&str>) -> (bool, Vec<String>) {
+    let unused = ours.iter().filter(|id| Some(id.as_str()) != in_use);
+    let (new_unused, older): (Vec<_>, Vec<_>) = unused.cloned().partition(|id| id == new);
+    (!new_unused.is_empty(), older)
+}
+
+/// Deletes the given tokens with the login and forgets the ones that are gone.
+fn delete_setup_tokens(vault: &mut Vault, login: &CfApi, ids: &[String]) -> Result<()> {
+    let mut gone = Vec::new();
+    for id in ids {
+        match login.delete_token(id) {
+            Ok(()) => gone.push(id.clone()),
+            Err(e) => eprintln!(
+                "  • Warning: couldn't delete an unused BreviKey token ({e}); the next \
+                 `brevikey setup` will offer it again"
+            ),
+        }
+    }
+    let ours = vault.setup_tokens()?;
+    vault.set_setup_tokens(ours.into_iter().filter(|id| !gone.contains(id)).collect())?;
+    Ok(())
 }
 
 /// Asks until the answer is one of `options` (compared ignoring case).
@@ -458,27 +460,20 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
 
     // 2. Cloudflare account
     step(2, total, "Connect your Cloudflare account");
-    let login = match args.cf_token {
-        Some(_) => None,
-        None if !std::io::stdin().is_terminal() => {
-            bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode")
+    let (token, login, created) = match args.cf_token {
+        Some(t) => (Zeroizing::new(t), None, None),
+        None => {
+            if !std::io::stdin().is_terminal() {
+                bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode");
+            }
+            let login = CfApi::new(&cloudflare_login()?);
+            let (id, token) = create_api_token(&login)?;
+            // Recorded right away: if this run stops, the next one can still clean it up.
+            let mut ours = vault.setup_tokens()?;
+            ours.push(id.clone());
+            vault.set_setup_tokens(ours)?;
+            (token, Some(login), Some(id))
         }
-        None => Some(CfApi::new(&cloudflare_login()?)),
-    };
-    let before = r2_token_id(&mut vault)?;
-    let mut created = None;
-    let token = match (args.cf_token, &login) {
-        (Some(t), _) => Zeroizing::new(t),
-        (None, Some(login)) => {
-            let (id, token) = create_api_token(login)?;
-            created = Some(CreatedToken {
-                login,
-                id,
-                keep: false,
-            });
-            token
-        }
-        (None, None) => unreachable!("the login runs without --cf-token"),
     };
     let api = CfApi::new(&token);
     let wait = if login.is_some() { 30 } else { 0 };
@@ -530,6 +525,7 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     if keep_s3 {
         eprintln!("  • Keeping your AWS S3 backup (the R2 bucket is created but unused)");
     }
+    let mut backup_failed = false;
     if let Some(b) = backup.filter(|_| !keep_s3) {
         vault.set_backup_config(Some(b.clone()))?;
         eprintln!("  • R2 backup configured");
@@ -543,34 +539,36 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
                 || c.upload(&bytes),
             )
         });
-        match first {
+        match &first {
             Ok(k) => eprintln!("  • First backup uploaded: {k}"),
             Err(e) => eprintln!(
                 "  • Warning: the first backup failed ({e}); retry with `brevikey backup now`"
             ),
         }
+        backup_failed = first.is_err();
     }
 
-    if let Some(created) = &mut created {
-        let after = r2_token_id(&mut vault)?;
-        let (keep, old) = token_outcome(&created.id, before.as_deref(), after.as_deref());
-        created.keep = keep;
-        // A copy of this vault restored elsewhere may still use the old token: ask first.
-        if let Some(old) = old {
-            if crate::confirm(
-                "Delete the API token this vault used before? (an install restored from \
-                 this vault's backups would need `brevikey setup` again)",
-            )? {
-                match created.login.delete_token(old) {
-                    Ok(()) => eprintln!("  • Previous token deleted"),
-                    Err(e) => eprintln!(
-                        "  • Warning: couldn't delete the previous token ({e}); delete it in the dashboard"
-                    ),
-                }
-            }
+    if let (Some(login), Some(new)) = (&login, &created) {
+        let in_use = r2_token_id(&mut vault)?;
+        let ours = vault.setup_tokens()?;
+        let (new_unused, older) = unused_setup_tokens(&ours, new, in_use.as_deref());
+        if new_unused {
+            eprintln!("  • The new API token isn't used by the backups: deleting it");
+            delete_setup_tokens(&mut vault, login, std::slice::from_ref(new))?;
+        }
+        // Not while the new token's first backup is failing: the old one may be the only one that works.
+        if !older.is_empty()
+            && !backup_failed
+            && crate::confirm(&format!(
+                "Delete {} older API token(s) that `brevikey setup` created for this vault and \
+                 its backups no longer use? (an install restored from this vault's backups \
+                 would need `brevikey setup` again)",
+                older.len()
+            ))?
+        {
+            delete_setup_tokens(&mut vault, login, &older)?;
         }
     }
-    drop(created);
 
     // 4. cloudflared
     step(4, total, "cloudflared connector");
@@ -722,20 +720,32 @@ mod tests {
     use super::*;
 
     #[test]
-    fn token_outcome_keeps_only_a_used_token_and_offers_the_old_one() {
-        // Backups moved to the new token: keep it, offer deleting the previous one.
+    fn only_tokens_from_earlier_setups_that_backups_dont_use_are_offered() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // Backups moved to the new token: the older one is offered.
         assert_eq!(
-            token_outcome("new", Some("old"), Some("new")),
-            (true, Some("old"))
+            unused_setup_tokens(&ids(&["old", "new"]), "new", Some("new")),
+            (false, ids(&["old"]))
         );
-        // First setup: nothing to replace.
-        assert_eq!(token_outcome("new", None, Some("new")), (true, None));
-        // Backups don't use it (S3, R2 failed): drop it and never touch the old one.
+        // First setup.
         assert_eq!(
-            token_outcome("new", Some("old"), Some("old")),
-            (false, None)
+            unused_setup_tokens(&ids(&["new"]), "new", Some("new")),
+            (false, vec![])
         );
-        assert_eq!(token_outcome("new", None, None), (false, None));
+        // Backups don't use the new token (S3, R2 failed): it goes, and the one in use stays.
+        assert_eq!(
+            unused_setup_tokens(&ids(&["old", "new"]), "new", Some("old")),
+            (true, vec![])
+        );
+        assert_eq!(
+            unused_setup_tokens(&ids(&["new"]), "new", None),
+            (true, vec![])
+        );
+        // A token made by hand (not recorded) is never offered.
+        assert_eq!(
+            unused_setup_tokens(&ids(&["new"]), "new", Some("manual")),
+            (true, vec![])
+        );
     }
 
     #[test]

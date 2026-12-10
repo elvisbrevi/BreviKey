@@ -111,6 +111,7 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
         ("POST", "/accounts/acc1/access/policies") => ok(json!({"id": "pol1"})),
         ("GET", "/accounts/acc1/access/apps") => ok(json!([])),
         ("POST", "/accounts/acc1/access/apps") => ok(json!({"id": "app1"})),
+        ("DELETE", "/user/tokens/old1") => ok(json!({"id": "old1"})),
         ("GET", _) => ok(json!([])),
         _ => (
             StatusCode::NOT_FOUND,
@@ -136,6 +137,9 @@ async fn token_and_domain_against_mock_api() {
         let api = CfApi::with_base("cf-test-token", &base);
         let (id, value) = api.create_token("brevikey").unwrap();
         let (zone, ns) = api.create_zone("acc1", "new.com").unwrap();
+        api.delete_token("old1").unwrap();
+        // Already gone (404): counts as deleted.
+        api.delete_token("gone1").unwrap();
         ((id, value.to_string(), ns), zone)
     })
     .await

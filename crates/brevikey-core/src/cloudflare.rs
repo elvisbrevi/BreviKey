@@ -398,9 +398,12 @@ impl CfApi {
         Ok((zone(&v).ok_or_else(|| api_err("zone without id"))?, ns))
     }
 
+    /// Deletes an API token; one that no longer exists counts as deleted.
     pub fn delete_token(&self, id: &str) -> Result<()> {
-        self.call("DELETE", &format!("/user/tokens/{id}"), None)
-            .map(|_| ())
+        match self.call("DELETE", &format!("/user/tokens/{id}"), None) {
+            Ok(_) | Err(Error::CloudApi { status: 404, .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Creates a user API token with [`TOKEN_PERMISSION_GROUPS`] on every
