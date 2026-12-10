@@ -16,6 +16,7 @@ type Log = Arc<Mutex<Vec<(String, String, Value)>>>;
 async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
     let method = req.method().to_string();
     let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
     let auth = req
         .headers()
         .get("authorization")
@@ -73,9 +74,34 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
         }
         ("PUT", "/accounts/acc1/access/policies/pol1") => ok(json!({"id": "pol1"})),
         ("GET", "/user/tokens/verify") => ok(json!({"id": "tok123", "status": "active"})),
-        ("GET", "/zones") => ok(
-            json!([{"id": "z1", "name": "example.com", "account": {"id": "acc1", "name": "My account"}}]),
-        ),
+        // Like the real API: `name=` filters; new.com isn't on the account yet.
+        ("GET", "/zones") if query.contains("name=new.com") => ok(json!([])),
+        ("GET", "/zones") => ok(json!([
+            {"id": "z1", "name": "example.com", "status": "active", "account": {"id": "acc1", "name": "My account"}}
+        ])),
+        ("POST", "/zones") => ok(json!({
+            "id": "z9", "name": body["name"], "status": "pending", "account": {"id": body["account"]["id"]},
+            "name_servers": ["ada.ns.cloudflare.com", "bob.ns.cloudflare.com"]
+        })),
+        // Like the real API with its filters ignored: the client must pick by name and scope.
+        ("GET", "/user/tokens/permission_groups") => ok(json!([
+            {"id": "g-zone-access", "name": "Access: Apps and Policies Write", "scopes": ["com.cloudflare.api.account.zone"]},
+            {"id": "g-settings", "name": "Account Settings Read", "scopes": ["com.cloudflare.api.account"]},
+            {"id": "g-r2", "name": "Workers R2 Storage Write", "scopes": ["com.cloudflare.api.account"]},
+            {"id": "g-tunnel", "name": "Cloudflare Tunnel Write", "scopes": ["com.cloudflare.api.account"]},
+            {"id": "g-access", "name": "Access: Apps and Policies Write", "scopes": ["com.cloudflare.api.account"]},
+            {"id": "g-st", "name": "Access: Service Tokens Write", "scopes": ["com.cloudflare.api.account"]},
+            {"id": "g-zone", "name": "Zone Read", "scopes": ["com.cloudflare.api.account.zone"]},
+            {"id": "g-dns", "name": "DNS Write", "scopes": ["com.cloudflare.api.account.zone"]}
+        ])),
+        ("GET", "/user/tokens") => ok(json!([
+            {"id": "old1", "name": "BreviKey"},
+            {"id": "other1", "name": "wrangler"}
+        ])),
+        ("POST", "/user/tokens") => {
+            ok(json!({"id": "new1", "name": body["name"], "value": "new-token-value"}))
+        }
+        ("DELETE", "/user/tokens/old1") => ok(json!({"id": "old1"})),
         ("POST", "/accounts/acc1/r2/buckets") => ok(json!({"name": body["name"]})),
         ("GET", "/accounts/acc1/cfd_tunnel") => ok(json!([])),
         ("POST", "/accounts/acc1/cfd_tunnel") => {
@@ -98,13 +124,70 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn setup_against_mock_api() {
+/// Starts the mock API. Returns its base URL and the request log.
+async fn mock_api() -> (String, Log) {
     let log: Log = Arc::default();
     let app = Router::new().fallback(handler).with_state(log.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (base, log)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn token_and_domain_against_mock_api() {
+    let (base, log) = mock_api().await;
+    let ((value, old, ns), zone) = tokio::task::spawn_blocking(move || {
+        let api = CfApi::with_base("cf-test-token", &base);
+        let old = api.tokens_named("brevikey").unwrap();
+        let value = api.create_token("brevikey").unwrap();
+        let (zone, ns) = api.create_zone("acc1", "new.com").unwrap();
+        ((value.to_string(), old, ns), zone)
+    })
+    .await
+    .unwrap();
+    assert_eq!(value, "new-token-value");
+    assert_eq!(old, vec!["old1".to_string()]);
+    assert_eq!(zone.id, "z9");
+    assert_eq!(zone.account_id, "acc1");
+    assert_eq!(ns.len(), 2);
+
+    let log = log.lock().unwrap();
+    let body = &log
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p == "/user/tokens")
+        .unwrap()
+        .2;
+    assert_eq!(body["name"], "brevikey");
+    let ids = |i: usize, resource: &str| -> Vec<String> {
+        let p = &body["policies"][i];
+        assert_eq!(p["resources"][resource], "*");
+        p["permission_groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|g| g["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(
+        ids(0, "com.cloudflare.api.account.*"),
+        ["g-settings", "g-r2", "g-tunnel", "g-access", "g-st"]
+    );
+    assert_eq!(
+        ids(1, "com.cloudflare.api.account.zone.*"),
+        ["g-zone", "g-dns"]
+    );
+    let zone_body = &log
+        .iter()
+        .find(|(m, p, _)| m == "POST" && p == "/zones")
+        .unwrap()
+        .2;
+    assert_eq!(zone_body["account"]["id"], "acc1");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setup_against_mock_api() {
+    let (base, log) = mock_api().await;
 
     let res = tokio::task::spawn_blocking(move || {
         let bad = CfApi::with_base("other", &base);

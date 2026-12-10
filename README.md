@@ -52,8 +52,8 @@ Without a domain, the URL changes every time you start the server. With a domain
 it stays fixed and is also protected by Cloudflare Access:
 
 ```bash
-brevikey setup --hostname keys.your-domain.com   # once
-brevikey server command                          # the command, whenever you need it
+brevikey setup            # once: sign in to Cloudflare and pick the domain
+brevikey server command   # the command, whenever you need it
 ```
 
 ## Desktop app
