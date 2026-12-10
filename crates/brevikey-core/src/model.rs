@@ -197,6 +197,10 @@ pub struct VaultData {
     pub backup: Option<BackupConfig>,
     #[serde(default)]
     pub cloud: Option<crate::cloudflare::CloudSetup>,
+    /// Ids of the Cloudflare API tokens `brevikey setup` created for this vault, so later
+    /// runs can offer deleting the unused ones without touching anyone else's tokens.
+    #[serde(default)]
+    pub setup_tokens: Vec<String>,
     /// The server token in plaintext (encrypted along with the rest of the vault), so the
     /// same connection command can always be shown.
     #[serde(default)]

@@ -499,6 +499,17 @@ impl Vault {
         })
     }
 
+    pub fn setup_tokens(&mut self) -> Result<Vec<String>> {
+        self.read(|d| d.setup_tokens.clone())
+    }
+
+    pub fn set_setup_tokens(&mut self, ids: Vec<String>) -> Result<()> {
+        self.mutate(|d| {
+            d.setup_tokens = ids;
+            Ok(())
+        })
+    }
+
     /// The vault's encrypted bytes, exactly as on disk.
     pub fn encrypted_bytes(&self) -> Result<Vec<u8>> {
         let _l = Lock::shared(&self.path)?;

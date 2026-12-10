@@ -398,33 +398,17 @@ impl CfApi {
         Ok((zone(&v).ok_or_else(|| api_err("zone without id"))?, ns))
     }
 
-    /// Ids of the user's API tokens with this name (ignoring case).
-    pub fn tokens_named(&self, name: &str) -> Result<Vec<String>> {
-        let mut ids = Vec::new();
-        for page in 1.. {
-            let tokens: Vec<Named> = self.list(&format!("/user/tokens?per_page=50&page={page}"))?;
-            let last = tokens.len() < 50;
-            ids.extend(
-                tokens
-                    .into_iter()
-                    .filter(|t| t.name.eq_ignore_ascii_case(name))
-                    .map(|t| t.id),
-            );
-            if last {
-                break;
-            }
-        }
-        Ok(ids)
-    }
-
+    /// Deletes an API token; one that no longer exists counts as deleted.
     pub fn delete_token(&self, id: &str) -> Result<()> {
-        self.call("DELETE", &format!("/user/tokens/{id}"), None)
-            .map(|_| ())
+        match self.call("DELETE", &format!("/user/tokens/{id}"), None) {
+            Ok(_) | Err(Error::CloudApi { status: 404, .. }) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// Creates a user API token with [`TOKEN_PERMISSION_GROUPS`] on every
-    /// account and domain. Returns its value.
-    pub fn create_token(&self, name: &str) -> Result<zeroize::Zeroizing<String>> {
+    /// account and domain. Returns its id and value.
+    pub fn create_token(&self, name: &str) -> Result<(String, zeroize::Zeroizing<String>)> {
         let mut by_scope: Vec<(&str, Vec<Value>)> = Vec::new();
         for &(scope, group) in TOKEN_PERMISSION_GROUPS {
             let found: Vec<Value> = self.list(&format!(
@@ -460,10 +444,12 @@ impl CfApi {
             "/user/tokens",
             Some(json!({"name": name, "policies": policies})),
         )?;
-        v["value"]
-            .as_str()
-            .map(|t| zeroize::Zeroizing::new(t.to_string()))
-            .ok_or_else(|| api_err("Cloudflare didn't return the token's value"))
+        match (v["id"].as_str(), v["value"].as_str()) {
+            (Some(id), Some(value)) => {
+                Ok((id.to_string(), zeroize::Zeroizing::new(value.to_string())))
+            }
+            _ => Err(api_err("Cloudflare didn't return the token's id and value")),
+        }
     }
 
     /// Checks that the token has every required permission. Returns the list
