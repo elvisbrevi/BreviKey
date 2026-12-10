@@ -4,3 +4,5 @@
   Cache-Control: public, max-age=86400
 /gui-dark.png
   Cache-Control: public, max-age=86400
+/logo.png
+  Cache-Control: public, max-age=86400
