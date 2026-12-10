@@ -378,12 +378,17 @@ impl CfApi {
     }
 
     /// Adds a domain to the account. Returns it with the nameservers to set at the registrar.
+    /// If it's already there (e.g. added on an earlier run, still pending), returns that one.
     pub fn create_zone(&self, account_id: &str, name: &str) -> Result<(Zone, Vec<String>)> {
-        let v = self.call(
-            "POST",
-            "/zones",
-            Some(json!({"name": name, "account": {"id": account_id}, "type": "full"})),
-        )?;
+        let existing: Vec<Value> = self.list(&format!("/zones?name={}", urlencode(name)))?;
+        let v = match existing.into_iter().next() {
+            Some(v) => v,
+            None => self.call(
+                "POST",
+                "/zones",
+                Some(json!({"name": name, "account": {"id": account_id}, "type": "full"})),
+            )?,
+        };
         let ns = v["name_servers"]
             .as_array()
             .into_iter()

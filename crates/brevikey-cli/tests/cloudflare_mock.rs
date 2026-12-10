@@ -16,6 +16,7 @@ type Log = Arc<Mutex<Vec<(String, String, Value)>>>;
 async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
     let method = req.method().to_string();
     let path = req.uri().path().to_string();
+    let query = req.uri().query().unwrap_or("").to_string();
     let auth = req
         .headers()
         .get("authorization")
@@ -73,6 +74,8 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
         }
         ("PUT", "/accounts/acc1/access/policies/pol1") => ok(json!({"id": "pol1"})),
         ("GET", "/user/tokens/verify") => ok(json!({"id": "tok123", "status": "active"})),
+        // Like the real API: `name=` filters; new.com isn't on the account yet.
+        ("GET", "/zones") if query.contains("name=new.com") => ok(json!([])),
         ("GET", "/zones") => ok(json!([
             {"id": "z1", "name": "example.com", "status": "active", "account": {"id": "acc1", "name": "My account"}}
         ])),

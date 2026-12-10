@@ -84,6 +84,7 @@ fn open_browser(url: &str) -> bool {
     };
     let Ok(mut child) = cmd
         .arg(url)
+        .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
@@ -126,14 +127,19 @@ fn listen_for_login(state: &str) -> Option<std::sync::mpsc::Receiver<String>> {
             if !path.starts_with("/callback") || !path.contains(&state) {
                 continue;
             }
-            let page = "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
-                        <h1>Done</h1><p>Go back to the terminal and press Enter.</p>";
+            let page = if path.contains("error=") {
+                "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
+                 <h1>Not authorized</h1><p>Go back to the terminal.</p>"
+            } else {
+                "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
+                 <h1>Done</h1><p>Go back to the terminal and press Enter.</p>"
+            };
             let _ = write!(
                 conn,
                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                 page.len()
             );
-            eprintln!("\n  ✓ Signed in. Press Enter to continue.");
+            eprintln!("\n  Cloudflare answered. Press Enter to continue.");
             let _ = tx.send(path.to_string());
             return;
         }
@@ -158,6 +164,10 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
             login.url
         );
     }
+    eprintln!(
+        "(Can't sign in? Create the token by hand and run `brevikey setup --cf-token <token>`;\n\
+         see https://github.com/elvisbrevi/BreviKey/blob/main/docs/GUIDE.md)"
+    );
     let redirect = loop {
         let line = ask("Address (or Enter once signed in)", None)?;
         if !line.is_empty() {
@@ -177,15 +187,19 @@ fn create_api_token(login: &CfApi) -> Result<(Zeroizing<String>, Vec<String>)> {
     // Cloudflare leaves this scope off on the login page unless the user turns it on.
     let forbidden = |e: brevikey_core::Error| {
         match e {
-        brevikey_core::Error::CloudApi { status: 403, .. } => anyhow::anyhow!(
-            "BreviKey can't create API tokens: on the Cloudflare login turn on \"API Tokens Write\" \
-             (under Sensitive scopes) and run the wizard again"
+        brevikey_core::Error::CloudApi { status: 403, message, .. } => anyhow::anyhow!(
+            "Cloudflare didn't let BreviKey create the token ({message}). On the login page, turn on \
+             \"API Tokens Write\" (under Sensitive scopes) and run the wizard again"
         ),
         e => e.into(),
     }
     };
+    let mut default = Some("brevikey");
     loop {
-        let name = ask("Name of the API token to create", Some("brevikey"))?;
+        let name = ask("Name of the API token to create", default)?;
+        if name.is_empty() {
+            continue;
+        }
         let old = login.tokens_named(&name).map_err(forbidden)?;
         if !old.is_empty()
             && !confirm(&format!(
@@ -193,6 +207,7 @@ fn create_api_token(login: &CfApi) -> Result<(Zeroizing<String>, Vec<String>)> {
                  (another BreviKey using it would lose its backups)"
             ))?
         {
+            default = None;
             continue;
         }
         let token = login.create_token(&name).map_err(forbidden)?;
@@ -265,12 +280,26 @@ fn choose_domain(
     let zone = match ask_choice("Which domain should BreviKey use?", default, &options)?.as_str() {
         "0" => return Ok(None),
         "n" => {
-            let name = ask("Domain (e.g. mydomain.com)", None)?;
             let account = choose_account(api)?;
-            let (zone, ns) = login
-                .unwrap_or(api)
-                .create_zone(&account, &name)
-                .context("couldn't add the domain")?;
+            let (name, (zone, ns)) = loop {
+                let raw = ask("Domain (e.g. mydomain.com)", None)?;
+                let name = raw
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .trim_end_matches('/')
+                    .to_ascii_lowercase();
+                if !name.contains('.') {
+                    eprintln!("Write the domain, like mydomain.com");
+                    continue;
+                }
+                match login.unwrap_or(api).create_zone(&account, &name) {
+                    Ok(z) => break (name, z),
+                    Err(e) if std::io::stdin().is_terminal() => {
+                        eprintln!("Couldn't add {name}: {e}")
+                    }
+                    Err(e) => return Err(e).context("couldn't add the domain"),
+                }
+            };
             eprintln!(
                 "  • {name} added. At your registrar, change its nameservers to:\n      {}\n    \
                  BreviKey will answer there once Cloudflare activates it (usually minutes, up to 24 h).",
@@ -328,7 +357,16 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
     };
     let api = CfApi::new(&token);
-    let token_id = api.verify().context("the token isn't valid")?;
+    // A token that was just created can take a few seconds to be accepted.
+    let mut tries = if login.is_some() { 5 } else { 1 };
+    let token_id = loop {
+        tries -= 1;
+        match api.verify() {
+            Ok(id) => break id,
+            Err(_) if tries > 0 => std::thread::sleep(std::time::Duration::from_secs(2)),
+            Err(e) => return Err(e).context("the token isn't valid"),
+        }
+    };
 
     // 3. Domain and Cloudflare resources
     step(3, total, "Domain");
@@ -419,12 +457,12 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
     }
 
-    let url = cloud.map(|c| format!("{}/mcp", c.public_url()));
+    let url = cloud.map(|c| c.public_url());
     if j {
         print_json(&json!({"ok": true, "url": url}));
     } else {
         match url {
-            Some(url) => println!("\n✅ All set. This server's fixed URL: {url}"),
+            Some(url) => println!("\n✅ All set. This server's fixed URL: {url}/mcp"),
             None => println!(
                 "\n✅ All set. Without a domain the URL changes every time the server starts."
             ),
