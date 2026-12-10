@@ -32,7 +32,7 @@ const TOKEN_PERMISSIONS: &[(&str, &str)] = &[
 ];
 
 /// Public BreviKey client (PKCE, no secret) registered in Cloudflare.
-pub const OAUTH_CLIENT_ID: &str = "REPLACE_WITH_CLIENT_ID";
+pub const OAUTH_CLIENT_ID: &str = "e1cb09b5864da81de67c8926b7a9ed89";
 /// Where Cloudflare sends the browser after the login; the wizard listens on it.
 pub const OAUTH_REDIRECT: &str = "http://127.0.0.1:7879/callback";
 const OAUTH_AUTHORIZE: &str = "https://dash.cloudflare.com/oauth2/auth";

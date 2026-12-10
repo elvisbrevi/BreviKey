@@ -147,11 +147,13 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
     let rx = listen_for_login(login.state());
     if rx.is_some() && open_browser(&login.url) {
         eprintln!(
-            "Sign in to Cloudflare in the browser that just opened and allow BreviKey to create its API token."
+            "Sign in to Cloudflare in the browser that just opened, turn on \"API Tokens Write\" \
+             (under Sensitive scopes) and click Authorize."
         );
     } else {
         eprintln!(
-            "Open this link in a browser, sign in to Cloudflare and allow BreviKey to create its API token:\n\n  {}\n\n\
+            "Open this link in a browser, sign in to Cloudflare, turn on \"API Tokens Write\" \
+             (under Sensitive scopes) and click Authorize:\n\n  {}\n\n\
              If it ends on a page that doesn't load, copy that page's address and paste it here.",
             login.url
         );
@@ -172,9 +174,19 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
 /// Creates the API token BreviKey keeps (backups and setup). Returns it with the
 /// ids of old tokens with the same name, to delete once the vault uses the new one.
 fn create_api_token(login: &CfApi) -> Result<(Zeroizing<String>, Vec<String>)> {
+    // Cloudflare leaves this scope off on the login page unless the user turns it on.
+    let forbidden = |e: brevikey_core::Error| {
+        match e {
+        brevikey_core::Error::CloudApi { status: 403, .. } => anyhow::anyhow!(
+            "BreviKey can't create API tokens: on the Cloudflare login turn on \"API Tokens Write\" \
+             (under Sensitive scopes) and run the wizard again"
+        ),
+        e => e.into(),
+    }
+    };
     loop {
         let name = ask("Name of the API token to create", Some("brevikey"))?;
-        let old = login.tokens_named(&name)?;
+        let old = login.tokens_named(&name).map_err(forbidden)?;
         if !old.is_empty()
             && !confirm(&format!(
                 "You already have a token named \"{name}\". Replace it? \
@@ -183,7 +195,7 @@ fn create_api_token(login: &CfApi) -> Result<(Zeroizing<String>, Vec<String>)> {
         {
             continue;
         }
-        let token = login.create_token(&name)?;
+        let token = login.create_token(&name).map_err(forbidden)?;
         eprintln!("  • Token \"{name}\" created");
         return Ok((token, old));
     }
