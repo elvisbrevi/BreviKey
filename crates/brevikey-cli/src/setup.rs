@@ -33,9 +33,6 @@ pub struct SetupArgs {
     /// Local port of the MCP server.
     #[arg(long, default_value_t = 7878)]
     port: u16,
-    /// Also create the connection for a first agent with this name.
-    #[arg(long)]
-    agent: Option<String>,
     /// Don't download cloudflared.
     #[arg(long)]
     no_download: bool,
@@ -263,7 +260,7 @@ fn choose_domain(
 }
 
 pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
-    let total = if args.local_only { 1 } else { 5 };
+    let total = if args.local_only { 1 } else { 4 };
 
     // 1. Vault
     step(1, total, "Encrypted vault");
@@ -362,42 +359,18 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
     }
 
-    // 5. First agent
-    step(5, total, "Connect an agent");
-    let Some(cloud) = cloud else {
-        if j {
-            print_json(&json!({"ok": true, "url": null}));
-        } else {
-            println!(
-                "\n✅ All set. Without a domain the URL changes every time the server starts:\n\
-                 turn it on with `brevikey server on` and it will give you the command for remote machines."
-            );
-        }
-        return Ok(());
-    };
-    let agent = match args.agent {
-        Some(a) => Some(a),
-        None if std::io::stdin().is_terminal() => {
-            let a = ask(
-                "Name of the first agent or machine (Enter to skip)",
-                Some(""),
-            )?;
-            (!a.is_empty()).then_some(a)
-        }
-        None => None,
-    };
-    let url = cloud.public_url();
-    let cf = cloud.cf_access();
-    if let Some(name) = agent {
-        let (info, plain) = vault.create_token(&name, brevikey_core::Scope::ReadWrite)?;
-        print_connection(&Connection::new(&url, &plain, cf), Some((&info, &plain)), j)?;
-    } else if j {
+    let url = cloud.map(|c| format!("{}/mcp", c.public_url()));
+    if j {
         print_json(&json!({"ok": true, "url": url}));
-    }
-    if !j {
-        println!("\n✅ All set. This server's fixed URL: {url}/mcp");
+    } else {
+        match url {
+            Some(url) => println!("\n✅ All set. This server's fixed URL: {url}"),
+            None => println!(
+                "\n✅ All set. Without a domain the URL changes every time the server starts."
+            ),
+        }
         println!(
-            "Turn it on with `brevikey server on`: it will give you the command for remote machines."
+            "Turn it on with `brevikey server on`: it will give you the command to connect your agents."
         );
     }
     Ok(())

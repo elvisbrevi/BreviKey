@@ -74,7 +74,6 @@ brevikey setup
    - the subdomain's DNS record,
    - a Cloudflare Access application with a Service Token.
 4. Downloads `cloudflared` if you don't have it (checking its SHA-256 against the one GitHub publishes).
-5. Optionally creates the connection for your first agent and gives you the command to paste.
 
 Then start the server with `brevikey server on` (it brings the tunnel up too): it shows you the
 URL and the command for the remote machines. If you'd rather have a separate token per machine (so
@@ -87,7 +86,7 @@ automatically when you create the vault.
 |---|---|
 | ![Remote access](gui-remote-access.png) | ![MCP server](gui-mcp-server.png) |
 
-For agents or scripts: `brevikey setup --cf-token … --hostname keys.your-domain.com --agent laptop`.
+For agents or scripts: `brevikey setup --cf-token … --hostname keys.your-domain.com`.
 Use `--no-access` to skip Cloudflare Access, or `--local-only` to create only the vault.
 
 ## Repository layout
