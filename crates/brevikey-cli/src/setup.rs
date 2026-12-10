@@ -127,24 +127,108 @@ fn listen_for_login(state: &str) -> Option<std::sync::mpsc::Receiver<String>> {
             if !path.starts_with("/callback") || !path.contains(&state) {
                 continue;
             }
-            let page = if path.contains("error=") {
-                "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
-                 <h1>Not authorized</h1><p>Go back to the terminal.</p>"
-            } else {
-                "<!doctype html><meta charset=utf-8><title>BreviKey</title>\
-                 <h1>Done</h1><p>Go back to the terminal and press Enter.</p>"
-            };
+            let page = callback_page(!path.contains("error="));
             let _ = write!(
                 conn,
-                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
                 page.len()
             );
+            // Close cleanly: unread request bytes would make the browser see a reset, not the page.
+            let _ = conn.shutdown(std::net::Shutdown::Write);
+            let _ = std::io::copy(&mut conn, &mut std::io::sink());
             eprintln!("\n  Cloudflare answered. Press Enter to continue.");
             let _ = tx.send(path.to_string());
             return;
         }
     });
     Some(rx)
+}
+
+/// Page the browser shows when it comes back from the login, in the landing's style.
+fn callback_page(ok: bool) -> String {
+    let (kind, icon, title, text) = if ok {
+        (
+            "ok",
+            "✓",
+            "Almost done",
+            "Go back to the terminal and press Enter to finish the setup.",
+        )
+    } else {
+        (
+            "bad",
+            "✕",
+            "Not authorized",
+            "Cloudflare didn't authorize BreviKey. Go back to the terminal to try again.",
+        )
+    };
+    CALLBACK_PAGE
+        .replace("{kind}", kind)
+        .replace("{icon}", icon)
+        .replace("{title}", title)
+        .replace("{text}", text)
+}
+
+const CALLBACK_PAGE: &str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>BreviKey · {title}</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🔐</text></svg>">
+<style>
+  :root { --bg: #ffffff; --fg: #0e0d1a; --muted: #5d5b72; --card: #f4f3fb; --line: #e4e2f1;
+    --accent: #6b5cff; --accent-2: #19b6c9; --bad: #e5484d; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #07070f; --fg: #eeedf8; --muted: #a09eb8; --card: #12111f; --line: #24223a; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px;
+    font: 17px/1.6 system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--fg);
+    background: radial-gradient(60% 50% at 50% 0%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 70%) var(--bg); }
+  .bad { --accent: var(--bad); --accent-2: #f0738a; }
+  main { width: 100%; max-width: 440px; text-align: center; padding: 36px 32px; border-radius: 16px;
+    background: var(--card); border: 1px solid var(--line);
+    box-shadow: 0 30px 80px -20px color-mix(in srgb, var(--accent) 45%, transparent); }
+  .logo { font-weight: 800; font-size: 18px; letter-spacing: -0.02em; margin-bottom: 26px; }
+  .icon { display: grid; place-items: center; width: 64px; height: 64px; margin: 0 auto 18px; border-radius: 50%;
+    font-size: 30px; font-weight: 700; color: #fff; background: linear-gradient(135deg, var(--accent), var(--accent-2)); }
+  h1 { font-size: 28px; line-height: 1.15; letter-spacing: -0.03em; margin: 0 0 10px; }
+  p { margin: 0; color: var(--muted); }
+  .hint { margin-top: 22px; padding-top: 18px; border-top: 1px solid var(--line); font-size: 14px; }
+</style>
+<body class="{kind}">
+<main>
+  <div class="logo">🔐 BreviKey</div>
+  <div class="icon" aria-hidden="true">{icon}</div>
+  <h1>{title}</h1>
+  <p>{text}</p>
+  <p class="hint">You can close this tab.</p>
+</main>
+</body>
+</html>
+"#;
+
+/// Retries `f` for up to `secs` seconds while its error is `transient`: a token that was
+/// just created takes a while to be accepted by `service`.
+fn retry_new_token<T>(
+    secs: u64,
+    service: &str,
+    transient: impl Fn(&brevikey_core::Error) -> bool,
+    mut f: impl FnMut() -> brevikey_core::Result<T>,
+) -> brevikey_core::Result<T> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    let mut told = false;
+    loop {
+        match f() {
+            Err(e) if transient(&e) && std::time::Instant::now() < deadline => {
+                if !std::mem::replace(&mut told, true) {
+                    eprintln!("  • Waiting for {service} to accept the new token…");
+                }
+                std::thread::sleep(std::time::Duration::from_secs(3));
+            }
+            res => return res,
+        }
+    }
 }
 
 /// Signs in to Cloudflare in the browser. Returns a short-lived token.
@@ -357,16 +441,9 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
     };
     let api = CfApi::new(&token);
-    // A token that was just created can take a few seconds to be accepted.
-    let mut tries = if login.is_some() { 5 } else { 1 };
-    let token_id = loop {
-        tries -= 1;
-        match api.verify() {
-            Ok(id) => break id,
-            Err(_) if tries > 0 => std::thread::sleep(std::time::Duration::from_secs(2)),
-            Err(e) => return Err(e).context("the token isn't valid"),
-        }
-    };
+    let wait = if login.is_some() { 30 } else { 0 };
+    let token_id = retry_new_token(wait, "Cloudflare", |_| true, || api.verify())
+        .context("the token isn't valid")?;
 
     // 3. Domain and Cloudflare resources
     step(3, total, "Domain");
@@ -416,9 +493,17 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     if let Some(b) = backup.filter(|_| !keep_s3) {
         vault.set_backup_config(Some(b.clone()))?;
         eprintln!("  • R2 backup configured");
-        match brevikey_core::backup::BackupClient::new(&b)
-            .and_then(|c| c.upload(&vault.encrypted_bytes()?))
-        {
+        // Seen live: R2 answers 401 for about a minute to the keys of a token just created.
+        let first = brevikey_core::backup::BackupClient::new(&b).and_then(|c| {
+            let bytes = vault.encrypted_bytes()?;
+            retry_new_token(
+                120,
+                "R2",
+                |e| e.to_string().contains("401"),
+                || c.upload(&bytes),
+            )
+        });
+        match first {
             Ok(k) => eprintln!("  • First backup uploaded: {k}"),
             Err(e) => eprintln!(
                 "  • Warning: the first backup failed ({e}); retry with `brevikey backup now`"
@@ -586,4 +671,43 @@ pub fn start_tunnel(cloud: &CloudSetup) -> Result<TunnelGuard> {
         .context("couldn't start cloudflared")?;
     eprintln!("Cloudflare Tunnel active: {}/mcp", cloud.public_url());
     Ok(TunnelGuard(child))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn callback_page_fills_every_placeholder() {
+        for (ok, title) in [(true, "Almost done"), (false, "Not authorized")] {
+            let page = callback_page(ok);
+            assert!(page.contains(title));
+            for p in ["{kind}", "{icon}", "{title}", "{text}"] {
+                assert!(!page.contains(p), "{p} left in the page");
+            }
+        }
+    }
+
+    #[test]
+    fn retry_stops_on_permanent_errors_and_after_success() {
+        let is_401 = |e: &brevikey_core::Error| e.to_string().contains("401");
+        let mut calls = 0;
+        let r: brevikey_core::Result<()> = retry_new_token(60, "R2", is_401, || {
+            calls += 1;
+            Err(brevikey_core::Error::Backup("http status: 403".into()))
+        });
+        assert!(r.is_err());
+        assert_eq!(calls, 1);
+
+        let mut calls = 0;
+        let r = retry_new_token(60, "R2", is_401, || {
+            calls += 1;
+            if calls < 2 {
+                Err(brevikey_core::Error::Backup("http status: 401".into()))
+            } else {
+                Ok(calls)
+            }
+        });
+        assert_eq!(r.unwrap(), 2);
+    }
 }
