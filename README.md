@@ -1,3 +1,5 @@
+<p align="center"><img src="site/public/logo.png" alt="" width="96"></p>
+
 <h1 align="center">BreviKey</h1>
 
 <p align="center"><b>Your secrets, for your AI agents.</b><br>
