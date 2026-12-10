@@ -66,7 +66,8 @@ brevikey setup
    "API Tokens Write" under *Sensitive scopes*: Cloudflare leaves it off). Without
    a browser (a server over SSH) it shows the link instead: open it on any computer, and when it
    ends on a page that doesn't load, paste that page's address in the terminal. Then choose the token's name (`brevikey` by default); the
-   wizard creates it with exactly the permissions needed (and replaces an old one with that name).
+   wizard creates it with exactly the permissions needed. It only replaces a token with that name if
+   it's the one this vault already uses; a token of another install or tool is never touched.
 3. Pick a domain already on your account, add a new one (the wizard tells you which nameservers to
    set at your registrar) or go without a domain (temporary URL that changes on every start). With
    a domain, pick the subdomain (`keys.your-domain.com` by default) and the wizard creates:

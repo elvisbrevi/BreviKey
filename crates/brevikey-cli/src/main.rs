@@ -335,7 +335,7 @@ fn read_value(value: Option<String>, stdin: bool, prompt: &str) -> Result<Option
     Ok(Some(rpassword::prompt_password(prompt)?))
 }
 
-pub(crate) fn confirm(msg: &str) -> Result<bool> {
+fn confirm(msg: &str) -> Result<bool> {
     if !std::io::stdin().is_terminal() {
         bail!("{msg}: use --yes to confirm in non-interactive mode");
     }

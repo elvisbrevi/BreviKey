@@ -5,7 +5,7 @@ members = ["crates/brevikey-core", "crates/brevikey-cli", "crates/brevikey-gui"]
 default-members = ["crates/brevikey-core", "crates/brevikey-cli"]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 license = "MIT"
 authors = ["Elvis Brevi"]
@@ -13,7 +13,7 @@ repository = "https://github.com/elvisbrevi/BreviKey"
 readme = "README.md"
 
 [workspace.dependencies]
-brevikey-core = { path = "crates/brevikey-core", version = "0.4.0" }
+brevikey-core = { path = "crates/brevikey-core", version = "0.4.1" }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

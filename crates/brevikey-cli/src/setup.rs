@@ -11,7 +11,7 @@ use brevikey_core::{cloudflared, BackupConfig, TokenInfo, Vault};
 use serde_json::json;
 use zeroize::Zeroizing;
 
-use crate::{confirm, new_password, password, print_json};
+use crate::{new_password, password, print_json};
 
 #[derive(clap::Args)]
 pub struct SetupArgs {
@@ -271,9 +271,15 @@ fn cloudflare_login() -> Result<Zeroizing<String>> {
     Ok(login.finish(&redirect)?)
 }
 
-/// Creates the API token BreviKey keeps (backups and setup). Returns it with the
-/// ids of old tokens with the same name, to delete once the vault uses the new one.
-fn create_api_token(login: &CfApi) -> Result<(Zeroizing<String>, Vec<String>)> {
+/// Whether a token name can be reused: only if every token with that name is the one this
+/// vault uses (`mine`), so tokens of other installs or tools are never replaced.
+fn name_is_ours(same_name: &[String], mine: Option<&str>) -> bool {
+    same_name.iter().all(|id| Some(id.as_str()) == mine)
+}
+
+/// Creates the API token BreviKey keeps (backups and setup). Returns it with the ids of
+/// this vault's old token (`mine`) if it had the same name, to delete once it's unused.
+fn create_api_token(login: &CfApi, mine: Option<&str>) -> Result<(Zeroizing<String>, Vec<String>)> {
     // Cloudflare leaves this scope off on the login page unless the user turns it on.
     let forbidden = |e: brevikey_core::Error| {
         match e {
@@ -284,21 +290,23 @@ fn create_api_token(login: &CfApi) -> Result<(Zeroizing<String>, Vec<String>)> {
         e => e.into(),
     }
     };
-    let mut default = Some("brevikey");
+    let mut default = "brevikey".to_string();
     loop {
-        let name = ask("Name of the API token to create", default)?;
+        let name = ask("Name of the API token to create", Some(&default))?;
         if name.is_empty() {
             continue;
         }
         let old = login.tokens_named(&name).map_err(forbidden)?;
-        if !old.is_empty()
-            && !confirm(&format!(
-                "You already have a token named \"{name}\". Replace it? \
-                 (another BreviKey using it would lose its backups)"
-            ))?
-        {
-            default = None;
+        if !name_is_ours(&old, mine) {
+            eprintln!(
+                "You already have a token named \"{name}\" that this vault doesn't use: BreviKey \
+                 won't touch it (if nothing uses it, delete it in the dashboard). Choose another name."
+            );
+            default = format!("{name}-2");
             continue;
+        }
+        if !old.is_empty() {
+            eprintln!("  • Replacing this vault's previous token \"{name}\"");
         }
         let token = login.create_token(&name).map_err(forbidden)?;
         eprintln!("  • Token \"{name}\" created");
@@ -435,6 +443,11 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
 
     // 2. Cloudflare account
     step(2, total, "Connect your Cloudflare account");
+    // The R2 access key id is the id of the token the vault's backups use.
+    let mine = match vault.backup_config()? {
+        Some(BackupConfig::CloudflareR2 { access_key_id, .. }) => Some(access_key_id),
+        _ => None,
+    };
     let (token, login, old_tokens) = match args.cf_token {
         Some(t) => (Zeroizing::new(t), None, vec![]),
         None => {
@@ -442,7 +455,7 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
                 bail!("pass the token with --cf-token or CLOUDFLARE_API_TOKEN in non-interactive mode");
             }
             let login = CfApi::new(&cloudflare_login()?);
-            let (token, old) = create_api_token(&login)?;
+            let (token, old) = create_api_token(&login, mine.as_deref())?;
             (token, Some(login), old)
         }
     };
@@ -517,7 +530,7 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
         }
     }
 
-    // Old tokens with the same name go once the vault no longer uses them for backups.
+    // This vault's previous token goes once its backups use the new one.
     if let Some(login) = &login {
         let in_use = match vault.backup_config()? {
             Some(BackupConfig::CloudflareR2 { access_key_id, .. }) => Some(access_key_id),
@@ -682,6 +695,16 @@ pub fn start_tunnel(cloud: &CloudSetup) -> Result<TunnelGuard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_this_vaults_token_name_is_reused() {
+        let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(name_is_ours(&[], None));
+        assert!(name_is_ours(&ids(&["t1"]), Some("t1")));
+        assert!(!name_is_ours(&ids(&["t1"]), None));
+        assert!(!name_is_ours(&ids(&["t2"]), Some("t1")));
+        assert!(!name_is_ours(&ids(&["t1", "t2"]), Some("t1")));
+    }
 
     #[test]
     fn callback_page_fills_every_placeholder() {
