@@ -41,7 +41,7 @@ you never paste a key into a chat again.
   Claude Desktop or any HTTP MCP client.
 - **Real encryption.** Argon2id + XChaCha20-Poly1305 in a single file. Backups are encrypted
   before they leave.
-- **Any private value.** API keys, tokens, usernames, IDs… up to 200 characters each, with a
+- **Any private value.** API keys, tokens, usernames, IDs… up to 4000 characters each, with a
   description so the agent picks the right one.
 - **Fixed URL on your domain**, or a temporary one with zero setup (Cloudflare Quick Tunnel).
 - **CLI and desktop app**: turn the server on or off and copy the command from either. Light and

@@ -5,7 +5,7 @@ description: Store, search, read, edit, copy or delete encrypted secrets (API ke
 
 # BreviKey
 
-BreviKey stores encrypted secrets (up to 200 characters), each with a unique **name** (e.g. `OPENAI_API_KEY`)
+BreviKey stores encrypted secrets (up to 4000 characters), each with a unique **name** (e.g. `OPENAI_API_KEY`)
 and a **description** of what it is. There are two ways to use it:
 
 1. **MCP** (preferred if the `brevikey` server is connected): the tools
@@ -29,8 +29,8 @@ and a **description** of what it is. There are two ways to use it:
 |-----------------|----------------------------------------------------|-------------------------------|
 | `list_secrets`  | `query?`                                           | No values                     |
 | `get_secret`    | `name` (name or id)                                | Returns `value`               |
-| `add_secret`    | `name`, `value` (≤ 200 characters), `description?` | Requires a write token        |
-| `update_secret` | `name`, `new_name?`, `description?`, `value?` (≤ 200) | Requires a write token     |
+| `add_secret`    | `name`, `value` (≤ 4000 characters), `description?` | Requires a write token        |
+| `update_secret` | `name`, `new_name?`, `description?`, `value?` (≤ 4000) | Requires a write token     |
 | `delete_secret` | `name`                                             | Requires a write token        |
 
 There's no copy-to-clipboard over MCP (it would be the server's clipboard); use the value directly.

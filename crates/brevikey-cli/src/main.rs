@@ -44,10 +44,10 @@ enum Cmd {
         /// Description of what it is.
         #[arg(short, long, default_value = "")]
         description: String,
-        /// Value to encrypt, up to 200 characters (if not given, it's read from stdin or prompted for, hidden).
+        /// Value to encrypt, up to 4000 characters (if not given, it's read from stdin or prompted for, hidden).
         #[arg(short, long)]
         value: Option<String>,
-        /// Read the whole value from stdin (up to 200 characters).
+        /// Read the whole value from stdin (up to 4000 characters).
         #[arg(long, conflicts_with = "value")]
         stdin: bool,
     },
