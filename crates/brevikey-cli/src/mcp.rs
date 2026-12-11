@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 pub const SUPPORTED_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 
 const INSTRUCTIONS: &str = "BreviKey stores encrypted private values (API keys, passwords, \
-tokens, usernames, IDs; up to 200 characters) with a description. Always treat them as secrets. \
+tokens, usernames, IDs; up to 4000 characters) with a description. Always treat them as secrets. \
 You don't need to install anything: everything is done with these tools. Use list_secrets to see what's there (it returns no values), \
 get_secret to read the value of a specific one, and add_secret/update_secret/delete_secret to \
 change them if your token allows it. Don't repeat secret values in your replies unless the \

@@ -141,7 +141,7 @@ fn hash_token(token: &str) -> String {
 /// Maximum length of a stored value. There is no minimum: a value can be any data
 /// (a key, a username, an ID…) and may be empty. It's checked on write; longer values
 /// stored before the limit existed (or in old backups) are kept as they are.
-pub const MAX_VALUE_CHARS: usize = 200;
+pub const MAX_VALUE_CHARS: usize = 4000;
 
 fn validate_value(value: &str) -> Result<()> {
     if value.chars().count() > MAX_VALUE_CHARS {
@@ -634,7 +634,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(u.description, "new");
-        // No minimum, and a maximum of 200 characters (counted as characters, not bytes).
+        // No minimum, and a maximum of MAX_VALUE_CHARS characters (counted as characters, not bytes).
         v.add(ne("EMPTY", "", "")).unwrap();
         v.add(ne("LONG", "", &"€".repeat(MAX_VALUE_CHARS))).unwrap();
         assert!(v

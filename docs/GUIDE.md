@@ -1,7 +1,7 @@
 # BreviKey: full guide
 
 Store encrypted secrets (API keys, passwords, tokens, usernames, IDs…) together with a
-description of what each one is. Each value can be up to 200 characters, with no minimum, and is
+description of what each one is. Each value can be up to 4000 characters, with no minimum, and is
 always treated as a secret: encrypted and hidden until you ask for it. Built for two kinds of user:
 
 - **AI agents**: a CLI with JSON output, an **MCP** server and a ready-to-use **skill**.
