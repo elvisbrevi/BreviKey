@@ -25,6 +25,10 @@ arboard = { version = "3", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "signal", "sync", "io-std", "io-util"] }
 axum = "0.8"
 zeroize = "1"
+base64 = "0.22"
+rand = "0.8"
+sha2 = "0.10"
+url = "2"
 
 [dev-dependencies]
 tempfile = "3"

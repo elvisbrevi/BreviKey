@@ -64,15 +64,32 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
         ("POST", "/accounts/acc1/access/service_tokens/st1/rotate") => {
             ok(json!({"id": "st1", "client_secret": "rotated"}))
         }
+        // Policies get ids pol1, pol2… in creation order; apps are keyed by domain.
         ("GET", "/accounts/acc1/access/policies") => {
             let r: Vec<Value> = created("/accounts/acc1/access/policies")
                 .into_iter()
-                .take(1)
-                .map(|n| json!({"id": "pol1", "name": n}))
+                .enumerate()
+                .map(|(i, n)| json!({"id": format!("pol{}", i + 1), "name": n}))
                 .collect();
             ok(json!(r))
         }
-        ("PUT", "/accounts/acc1/access/policies/pol1") => ok(json!({"id": "pol1"})),
+        ("PUT", p) if p.starts_with("/accounts/acc1/access/policies/") => {
+            ok(json!({"id": p.rsplit('/').next().unwrap()}))
+        }
+        ("GET", "/accounts/acc1/access/apps") => {
+            let r: Vec<Value> = log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, pp, _)| m == "POST" && pp == "/accounts/acc1/access/apps")
+                .enumerate()
+                .map(|(i, x)| json!({"id": format!("app{}", i + 1), "domain": x.2["domain"]}))
+                .collect();
+            ok(json!(r))
+        }
+        ("PUT", p) if p.starts_with("/accounts/acc1/access/apps/") => {
+            ok(json!({"id": p.rsplit('/').next().unwrap()}))
+        }
         ("GET", "/user/tokens/verify") => ok(json!({"id": "tok123", "status": "active"})),
         // Like the real API: `name=` filters; new.com isn't on the account yet.
         ("GET", "/zones") if query.contains("name=new.com") => ok(json!([])),
@@ -108,9 +125,18 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
         ("POST", "/accounts/acc1/access/service_tokens") => {
             ok(json!({"id": "st1", "client_id": "cid.access", "client_secret": "csecret"}))
         }
-        ("POST", "/accounts/acc1/access/policies") => ok(json!({"id": "pol1"})),
-        ("GET", "/accounts/acc1/access/apps") => ok(json!([])),
-        ("POST", "/accounts/acc1/access/apps") => ok(json!({"id": "app1"})),
+        ("POST", "/accounts/acc1/access/policies") => {
+            ok(json!({"id": format!("pol{}", created("/accounts/acc1/access/policies").len())}))
+        }
+        ("POST", "/accounts/acc1/access/apps") => {
+            let n = log
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(m, pp, _)| m == "POST" && pp == "/accounts/acc1/access/apps")
+                .count();
+            ok(json!({"id": format!("app{n}")}))
+        }
         ("DELETE", "/user/tokens/old1") => ok(json!({"id": "old1"})),
         ("GET", _) => ok(json!([])),
         _ => (
@@ -258,13 +284,29 @@ async fn setup_against_mock_api() {
     let dns = find("POST", "/zones/z1/dns_records").unwrap();
     assert_eq!(dns["content"], "tun1.cfargotunnel.com");
     assert_eq!(dns["proxied"], true);
-    let pol = find("POST", "/accounts/acc1/access/policies").unwrap();
-    assert_eq!(pol["include"][0]["service_token"]["token_id"], "st1");
-    let app = find("POST", "/accounts/acc1/access/apps").unwrap();
-    assert_eq!(app["domain"], "keys.example.com");
-    assert_eq!(app["policies"][0]["id"], "pol1");
+    let posts = |p: &str| {
+        log.iter()
+            .filter(|(m, pp, _)| m == "POST" && pp == p)
+            .map(|x| x.2.clone())
+            .collect::<Vec<_>>()
+    };
+    let pols = posts("/accounts/acc1/access/policies");
+    assert_eq!(pols[0]["include"][0]["service_token"]["token_id"], "st1");
+    // Anthropic's ranges bypass Access (claude.ai connectors sign in with OAuth).
+    assert_eq!(pols[1]["decision"], "bypass");
+    assert_eq!(pols[1]["include"][0]["ip"]["ip"], "160.79.104.0/21");
+    assert_eq!(pols[2]["include"][0]["everyone"], json!({}));
+    let apps = posts("/accounts/acc1/access/apps");
+    assert_eq!(apps[0]["domain"], "keys.example.com");
+    assert_eq!(apps[0]["policies"][0]["id"], "pol1");
+    assert_eq!(apps[0]["policies"][1]["id"], "pol2");
+    assert_eq!(apps[1]["domain"], "keys.example.com/authorize");
+    assert_eq!(apps[1]["policies"][0]["id"], "pol3");
     let count = |m: &str, p: &str| log.iter().filter(|(mm, pp, _)| mm == m && pp == p).count();
     assert_eq!(count("POST", "/accounts/acc1/access/service_tokens"), 1);
-    assert_eq!(count("POST", "/accounts/acc1/access/policies"), 1);
+    // The second run updates in place instead of creating duplicates.
+    assert_eq!(count("POST", "/accounts/acc1/access/policies"), 3);
     assert_eq!(count("PUT", "/accounts/acc1/access/policies/pol1"), 1);
+    assert_eq!(count("POST", "/accounts/acc1/access/apps"), 2);
+    assert_eq!(count("PUT", "/accounts/acc1/access/apps/app2"), 1);
 }

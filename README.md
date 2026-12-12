@@ -38,7 +38,7 @@ you never paste a key into a chat again.
 ## Why BreviKey
 
 - **Zero install on remote machines.** Just add the MCP server; works with Claude Code, Cursor,
-  Claude Desktop or any HTTP MCP client.
+  Claude Desktop or any HTTP MCP client, and as a claude.ai custom connector (OAuth sign-in).
 - **Real encryption.** Argon2id + XChaCha20-Poly1305 in a single file. Backups are encrypted
   before they leave.
 - **Any private value.** API keys, tokens, usernames, IDs… up to 4000 characters each, with a
