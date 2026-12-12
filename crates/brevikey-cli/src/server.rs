@@ -119,7 +119,11 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
 }
 
 async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    if headers.contains_key(header::ORIGIN) && !state.allow_browser_origins {
+    // Browsers are refused (DNS rebinding), except claude.ai's connector backend.
+    let claude = headers
+        .get(header::ORIGIN)
+        .is_some_and(|o| o == "https://claude.ai" || o == "https://claude.com");
+    if headers.contains_key(header::ORIGIN) && !claude && !state.allow_browser_origins {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error": "origin not allowed"})),

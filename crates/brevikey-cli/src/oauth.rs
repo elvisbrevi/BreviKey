@@ -54,6 +54,19 @@ impl Codes {
     }
 }
 
+/// Host of the application asking for access (shown on the consent page and used in the
+/// token name), cut to keep the token name under the vault's limit.
+fn redirect_host(uri: &str) -> String {
+    let host = url::Url::parse(uri)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .unwrap_or_else(|| "connector".into());
+    host.chars().take(60).collect()
+}
+
+/// One password check at a time: each one is an Argon2id run, and /authorize is public.
+static PASSWORD_CHECK: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+
 fn random() -> String {
     let mut b = [0u8; 32];
     rand::rngs::OsRng.fill_bytes(&mut b);
@@ -69,7 +82,11 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
                 .get(header::HOST)
                 .and_then(|h| h.to_str().ok())
                 .unwrap_or("localhost");
-            format!("http://{host}")
+            // Behind the user's own TLS proxy.
+            let https = headers
+                .get("x-forwarded-proto")
+                .is_some_and(|v| v.as_bytes() == b"https");
+            format!("{}://{host}", if https { "https" } else { "http" })
         }
     }
 }
@@ -251,12 +268,8 @@ impl AuthParams {
         self.redirect(&[("error", error)])
     }
 
-    /// Host of the application asking for access, shown on the consent page.
     fn client_host(&self) -> String {
-        url::Url::parse(&self.redirect_uri)
-            .ok()
-            .and_then(|u| u.host_str().map(str::to_string))
-            .unwrap_or_default()
+        redirect_host(&self.redirect_uri)
     }
 }
 
@@ -287,6 +300,12 @@ pub async fn authorize_submit(State(s): State<AppState>, Form(c): Form<Consent>)
     if c.action != "allow" {
         return p.redirect_error("access_denied");
     }
+    let Ok(_turn) = PASSWORD_CHECK.try_acquire() else {
+        return consent(
+            &p,
+            Some("Another sign-in is being checked; try again in a moment."),
+        );
+    };
     let password = Zeroizing::new(c.password);
     let vault = s.handler.vault.clone();
     let ok = tokio::task::spawn_blocking(move || {
@@ -303,10 +322,11 @@ pub async fn authorize_submit(State(s): State<AppState>, Form(c): Form<Consent>)
         tokio::time::sleep(Duration::from_secs(1)).await;
         return consent(&p, Some("Wrong master password."));
     }
-    let scope = if c.access == "read" {
-        Scope::Read
-    } else {
+    // Anything but an explicit "write" gets read-only access.
+    let scope = if c.access == "write" {
         Scope::ReadWrite
+    } else {
+        Scope::Read
     };
     let code = s.codes.insert(Pending {
         client_id: p.client_id.clone(),
@@ -348,10 +368,7 @@ pub async fn token(State(s): State<AppState>, Form(r): Form<TokenRequest>) -> Re
     if p.client_id != r.client_id || p.redirect_uri != r.redirect_uri || !verifier_ok {
         return invalid();
     }
-    let host = url::Url::parse(&p.redirect_uri)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_string))
-        .unwrap_or_else(|| "connector".into());
+    let host = redirect_host(&p.redirect_uri);
     // A random suffix keeps names unique (the vault rejects duplicates).
     let name = format!("{host} connector {}", &random()[..6]);
     let vault = s.handler.vault.clone();
@@ -433,7 +450,7 @@ fn page(status: StatusCode, title: &str, text: &str, form: Option<&str>) -> Resp
             (header::X_FRAME_OPTIONS, "DENY"),
             (
                 header::CONTENT_SECURITY_POLICY,
-                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self' https: http://localhost:* http://127.0.0.1:*; frame-ancestors 'none'",
+                "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'self' https: http://localhost:* http://127.0.0.1:* http://[::1]:*; frame-ancestors 'none'",
             ),
             (header::REFERRER_POLICY, "no-referrer"),
         ],
