@@ -92,17 +92,27 @@ fn base_url(state: &AppState, headers: &HeaderMap) -> String {
 }
 
 /// Where a client learns how to authorize (RFC 9728); sent in the 401 of `/mcp`.
-pub fn resource_metadata_url(state: &AppState, headers: &HeaderMap) -> String {
+/// `path` is where the MCP endpoint was reached: "/mcp", or "" at the root.
+pub fn resource_metadata_url(state: &AppState, headers: &HeaderMap, path: &str) -> String {
     format!(
-        "{}/.well-known/oauth-protected-resource",
+        "{}/.well-known/oauth-protected-resource{path}",
         base_url(state, headers)
     )
 }
 
+/// For clients given the bare domain (claude.ai keeps the URL as typed).
+pub async fn protected_resource_root(State(s): State<AppState>, h: HeaderMap) -> Json<Value> {
+    resource_metadata(&s, &h, "")
+}
+
 pub async fn protected_resource(State(s): State<AppState>, h: HeaderMap) -> Json<Value> {
-    let base = base_url(&s, &h);
+    resource_metadata(&s, &h, "/mcp")
+}
+
+fn resource_metadata(s: &AppState, h: &HeaderMap, path: &str) -> Json<Value> {
+    let base = base_url(s, h);
     Json(json!({
-        "resource": format!("{base}/mcp"),
+        "resource": format!("{base}{path}"),
         "authorization_servers": [base],
         "bearer_methods_supported": ["header"],
         "resource_name": "BreviKey",
