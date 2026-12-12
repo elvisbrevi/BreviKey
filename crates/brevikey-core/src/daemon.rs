@@ -125,14 +125,16 @@ impl Connection {
 
     /// Codex CLI (`~/.codex/config.toml`): `codex mcp add` can't set extra headers.
     pub fn codex_config(&self) -> String {
+        // JSON string escapes are valid TOML basic strings.
+        let q = |s: &str| serde_json::Value::from(s).to_string();
         let headers: Vec<String> = self
             .headers
             .iter()
-            .map(|(k, v)| format!("\"{k}\" = \"{v}\""))
+            .map(|(k, v)| format!("{} = {}", q(k), q(v)))
             .collect();
         format!(
-            "[mcp_servers.brevikey]\nurl = \"{}\"\nhttp_headers = {{ {} }}",
-            self.url,
+            "[mcp_servers.brevikey]\nurl = {}\nhttp_headers = {{ {} }}",
+            q(&self.url),
             headers.join(", ")
         )
     }
@@ -145,7 +147,7 @@ impl Connection {
             .map(|(k, v)| format!(" -H \"{k}: {v}\""))
             .collect();
         format!(
-            "gemini mcp add -s user -t http{flags} brevikey {}",
+            "gemini mcp add -s user -t http brevikey {}{flags}",
             self.url
         )
     }
@@ -388,8 +390,8 @@ mod tests {
         );
         assert_eq!(
             plain.gemini_command(),
-            "gemini mcp add -s user -t http -H \"Authorization: Bearer bk_x\" brevikey \
-             https://keys.example.com/mcp"
+            "gemini mcp add -s user -t http brevikey https://keys.example.com/mcp \
+             -H \"Authorization: Bearer bk_x\""
         );
         let ag = &plain.antigravity_config()["mcpServers"]["brevikey"];
         assert_eq!(ag["serverUrl"], "https://keys.example.com/mcp");

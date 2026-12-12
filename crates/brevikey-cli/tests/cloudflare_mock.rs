@@ -83,7 +83,8 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
                 .iter()
                 .filter(|(m, pp, _)| m == "POST" && pp == "/accounts/acc1/access/apps")
                 .enumerate()
-                .map(|(i, x)| json!({"id": format!("app{}", i + 1), "domain": x.2["domain"]}))
+                .map(|(i, x)| json!({"id": format!("app{}", i + 1), "domain": x.2["domain"], "name": x.2["name"]}))
+                .chain([json!({"id": "mine", "domain": "keys.example.com", "name": "My own Access app"})])
                 .collect();
             ok(json!(r))
         }
@@ -332,4 +333,5 @@ async fn setup_against_mock_api() {
     ] {
         assert_eq!(count("DELETE", p), 1, "{p}");
     }
+    assert_eq!(count("DELETE", "/accounts/acc1/access/apps/mine"), 0);
 }

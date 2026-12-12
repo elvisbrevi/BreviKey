@@ -25,7 +25,7 @@ pub struct SetupArgs {
     /// need its headers too, and apps that sign in other than claude.ai can't connect.
     #[arg(long)]
     access: bool,
-    /// The default since 0.6.0; kept so older scripts still work.
+    /// The default since 0.6.0; kept so older scripts still work (ignored).
     #[arg(long, hide = true)]
     no_access: bool,
     /// Only create the vault, without setting up Cloudflare.
@@ -488,14 +488,14 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     step(3, total, "Domain");
     let (cloud, backup) = match choose_domain(&api, login.as_ref(), args.hostname.as_deref())? {
         Some((zone, hostname)) => {
-            eprintln!("Setting up {hostname} (R2, tunnel, DNS, Access)");
+            eprintln!("Setting up {hostname} (R2, tunnel, DNS)");
             let opts = SetupOptions {
                 account_id: zone.account_id.clone(),
                 zone,
                 hostname,
                 bucket: args.bucket,
                 local_port: args.port,
-                access: args.access && !args.no_access,
+                access: args.access,
             };
             let res = api.run_setup(&opts, |m| eprintln!("  • {m}"))?;
             (Some(res.cloud), res.backup)
@@ -636,16 +636,19 @@ pub fn print_connection(
         );
     }
     let pretty = |v: &serde_json::Value| serde_json::to_string_pretty(v).unwrap_or_default();
-    println!("\nURL for apps that sign in (claude.ai, ChatGPT: add a custom connector):\n");
-    println!("  {}\n", conn.url);
-    println!(
-        "{}, with this token:\n",
-        if conn.public {
-            "Or on each machine"
+    if conn.public {
+        // With Access headers only Anthropic's servers get through (see `setup --access`).
+        let apps = if conn.headers.len() > 1 {
+            "claude.ai"
         } else {
-            "Or on this machine"
-        }
-    );
+            "claude.ai, ChatGPT"
+        };
+        println!("\nURL for apps that sign in ({apps}: add a custom connector):\n");
+        println!("  {}\n", conn.url);
+        println!("Or on each machine, with this token:\n");
+    } else {
+        println!("\nOn this machine, with this token:\n");
+    }
     println!("Claude Code:\n\n  {}\n", conn.claude_command());
     println!(
         "Codex (add to ~/.codex/config.toml):\n\n{}\n",
