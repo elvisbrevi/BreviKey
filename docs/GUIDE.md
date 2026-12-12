@@ -195,6 +195,22 @@ brevikey token revoke laptop
 MCP tools: `list_secrets`, `get_secret`, and with write permission `add_secret`,
 `update_secret` and `delete_secret`.
 
+### As a claude.ai custom connector
+
+claude.ai (web, desktop and mobile) can't send custom headers, so it signs in with OAuth instead.
+With a domain set up by `brevikey setup`:
+
+1. In claude.ai: *Settings → Connectors → Add custom connector*, URL `https://keys.your-domain.com/mcp`.
+2. Click *Connect*: a BreviKey page asks for your **master password** and whether the connector may
+   only read or also add and edit secrets. Approve it.
+3. A token named `claude.ai connector …` appears in `brevikey token list`; revoke it there to
+   disconnect claude.ai.
+
+The setup's Cloudflare Access rules let Anthropic's published IP ranges through to the server
+(the OAuth token still protects it) and leave only the consent page (`/authorize`) open, which
+asks for the master password. Installs set up before 0.5.0: run `brevikey setup` again (it rotates
+the Access Service Token, so reconnect your other machines with `brevikey server command`).
+
 ### Running it as a service (systemd)
 
 `serve` needs the master password without a terminal. Store it in a file only your user can

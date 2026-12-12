@@ -914,26 +914,30 @@ dependencies = [
 
 [[package]]
 name = "brevikey"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "arboard",
  "axum",
+ "base64 0.22.1",
  "brevikey-core",
  "clap",
  "http-body-util",
+ "rand 0.8.8",
  "rpassword",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "tokio",
  "tower",
+ "url",
  "zeroize",
 ]
 
 [[package]]
 name = "brevikey-core"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -956,7 +960,7 @@ dependencies = [
 
 [[package]]
 name = "brevikey-gui"
-version = "0.4.2"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "brevikey-core",

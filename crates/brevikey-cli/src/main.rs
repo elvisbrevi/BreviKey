@@ -1,4 +1,5 @@
 mod mcp;
+mod oauth;
 mod server;
 mod setup;
 
@@ -632,6 +633,7 @@ fn run() -> Result<()> {
                 },
                 (true, _) => (None, None, None),
             };
+            let oauth_url = public_url.clone();
             let announced =
                 std::sync::Arc::new(std::sync::Mutex::new(brevikey_core::daemon::announce(
                     listener.local_addr()?,
@@ -657,6 +659,8 @@ fn run() -> Result<()> {
             let state = server::AppState {
                 handler: mcp::McpHandler::new(v),
                 allow_browser_origins,
+                public_url: oauth_url,
+                codes: Default::default(),
             };
             if backup_every > 0 {
                 rt.spawn(server::auto_backup(

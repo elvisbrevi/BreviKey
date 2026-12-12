@@ -18,6 +18,9 @@ use crate::model::BackupConfig;
 pub const DEFAULT_API: &str = "https://api.cloudflare.com/client/v4";
 pub const DEFAULT_BUCKET: &str = "brevikey-backups";
 pub const DEFAULT_PORT: u16 = 7878;
+/// Anthropic's published outbound ranges (platform.claude.com/docs/en/api/ip-addresses):
+/// claude.ai custom connectors reach the server from them.
+pub const ANTHROPIC_OUTBOUND_IPS: &[&str] = &["160.79.104.0/21", "153.61.208.0/20"];
 
 /// Permissions the token requests. The dashboard ignores unknown keys, which
 /// is why they are checked one by one afterwards in [`CfApi::preflight`].
@@ -621,69 +624,107 @@ impl CfApi {
         Ok((s(&v, "id")?, s(&v, "client_id")?, s(&v, "client_secret")?))
     }
 
-    /// Creates or updates the Access application for `hostname`, allowing only
-    /// the given Service Token. Returns the application's id.
+    /// Creates or updates a reusable Access policy by name. Returns its id.
+    fn upsert_policy(&self, account_id: &str, body: Value) -> Result<String> {
+        let base = format!("/accounts/{account_id}/access/policies");
+        let policies: Vec<Value> = self.list(&base)?;
+        let existing = policies
+            .iter()
+            .find(|p| p["name"] == body["name"])
+            .and_then(|p| p["id"].as_str());
+        let v = match existing {
+            Some(id) => self.call("PUT", &format!("{base}/{id}"), Some(body))?,
+            None => self.call("POST", &base, Some(body))?,
+        };
+        v["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| api_err("policy has no id"))
+    }
+
+    /// Creates or updates the self-hosted Access application for `domain`. Returns its id.
+    fn upsert_app(
+        &self,
+        account_id: &str,
+        domain: &str,
+        name: &str,
+        policies: &[String],
+    ) -> Result<String> {
+        let base = format!("/accounts/{account_id}/access/apps");
+        let body = json!({
+            "name": name,
+            "domain": domain,
+            "type": "self_hosted",
+            "session_duration": "24h",
+            "policies": policies.iter().enumerate()
+                .map(|(i, id)| json!({"id": id, "precedence": i + 1}))
+                .collect::<Vec<_>>(),
+        });
+        let apps: Vec<Value> = self.list(&base)?;
+        let existing = apps
+            .iter()
+            .find(|a| a["domain"] == domain)
+            .and_then(|a| a["id"].as_str());
+        let v = match existing {
+            Some(id) => self.call("PUT", &format!("{base}/{id}"), Some(body))?,
+            None => self.call("POST", &base, Some(body))?,
+        };
+        v["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| api_err("application has no id"))
+    }
+
+    /// Creates or updates the Access application for `hostname`: it lets in the given
+    /// Service Token and Anthropic's servers (claude.ai custom connectors, which then
+    /// sign in with OAuth), and leaves the OAuth sign-in page open for the browser.
+    /// Returns the main application's id.
     pub fn ensure_access_app(
         &self,
         account_id: &str,
         hostname: &str,
         service_token_id: &str,
     ) -> Result<String> {
-        let policy_name = format!("BreviKey {hostname}");
-        let policy_body = json!({
-            "name": policy_name,
-            "decision": "non_identity",
-            "include": [{"service_token": {"token_id": service_token_id}}]
-        });
-        let policies: Vec<Value> = self.list(&format!("/accounts/{account_id}/access/policies"))?;
-        let policy = match policies
-            .iter()
-            .find(|p| p["name"] == policy_name.as_str())
-            .and_then(|p| p["id"].as_str())
-        {
-            Some(id) => self.call(
-                "PUT",
-                &format!("/accounts/{account_id}/access/policies/{id}"),
-                Some(policy_body),
-            )?,
-            None => self.call(
-                "POST",
-                &format!("/accounts/{account_id}/access/policies"),
-                Some(policy_body),
-            )?,
-        };
-        let policy_id = policy["id"]
-            .as_str()
-            .ok_or_else(|| api_err("policy has no id"))?
-            .to_string();
-        let body = json!({
-            "name": format!("BreviKey ({hostname})"),
-            "domain": hostname,
-            "type": "self_hosted",
-            "session_duration": "24h",
-            "policies": [{"id": policy_id, "precedence": 1}]
-        });
-        let apps: Vec<Value> = self.list(&format!("/accounts/{account_id}/access/apps"))?;
-        let existing = apps
-            .iter()
-            .find(|a| a["domain"] == hostname)
-            .and_then(|a| a["id"].as_str());
-        let v = match existing {
-            Some(id) => self.call(
-                "PUT",
-                &format!("/accounts/{account_id}/access/apps/{id}"),
-                Some(body),
-            )?,
-            None => self.call(
-                "POST",
-                &format!("/accounts/{account_id}/access/apps"),
-                Some(body),
-            )?,
-        };
-        v["id"]
-            .as_str()
-            .map(str::to_string)
-            .ok_or_else(|| api_err("application has no id"))
+        let service = self.upsert_policy(
+            account_id,
+            json!({
+                "name": format!("BreviKey {hostname}"),
+                "decision": "non_identity",
+                "include": [{"service_token": {"token_id": service_token_id}}]
+            }),
+        )?;
+        let claude = self.upsert_policy(
+            account_id,
+            json!({
+                "name": format!("BreviKey {hostname} Claude"),
+                "decision": "bypass",
+                "include": ANTHROPIC_OUTBOUND_IPS.iter()
+                    .map(|ip| json!({"ip": {"ip": ip}}))
+                    .collect::<Vec<_>>(),
+            }),
+        )?;
+        let sign_in = self.upsert_policy(
+            account_id,
+            json!({
+                "name": format!("BreviKey {hostname} sign-in"),
+                "decision": "bypass",
+                "include": [{"everyone": {}}]
+            }),
+        )?;
+        let app = self.upsert_app(
+            account_id,
+            hostname,
+            &format!("BreviKey ({hostname})"),
+            &[service, claude],
+        )?;
+        // The consent page asks for the master password itself.
+        self.upsert_app(
+            account_id,
+            &format!("{hostname}/authorize"),
+            &format!("BreviKey ({hostname}) sign-in"),
+            &[sign_in],
+        )?;
+        Ok(app)
     }
 
     /// Creates (or reuses) the R2 bucket. Returns the backup config, with S3

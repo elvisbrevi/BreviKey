@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 use crate::mcp::McpHandler;
+use crate::oauth;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -24,6 +25,9 @@ pub struct AppState {
     /// If `false`, any request with an `Origin` header is rejected
     /// (protection against DNS rebinding from browsers).
     pub allow_browser_origins: bool,
+    /// Public URL (tunnel), used in the OAuth metadata.
+    pub public_url: Option<String>,
+    pub codes: crate::oauth::Codes,
 }
 
 pub fn router(state: AppState) -> Router {
@@ -34,6 +38,24 @@ pub fn router(state: AppState) -> Router {
                 .get(method_not_allowed)
                 .delete(method_not_allowed),
         )
+        .route(
+            "/.well-known/oauth-protected-resource",
+            get(oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-protected-resource/mcp",
+            get(oauth::protected_resource),
+        )
+        .route(
+            "/.well-known/oauth-authorization-server",
+            get(oauth::authorization_server),
+        )
+        .route("/register", post(oauth::register))
+        .route(
+            "/authorize",
+            get(oauth::authorize_page).post(oauth::authorize_submit),
+        )
+        .route("/token", post(oauth::token))
         .route(
             "/health",
             // `instance` lets `brevikey server status` and the GUI confirm it's this process.
@@ -48,11 +70,14 @@ async fn method_not_allowed() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
 }
 
-fn unauthorized(msg: &str) -> Response {
+/// The `resource_metadata` pointer lets OAuth clients (claude.ai connectors) find how to sign in.
+fn unauthorized(msg: &str, resource_metadata: &str) -> Response {
     let mut r = (StatusCode::UNAUTHORIZED, Json(json!({"error": msg}))).into_response();
+    let value = format!("Bearer realm=\"brevikey\", resource_metadata=\"{resource_metadata}\"");
     r.headers_mut().insert(
         header::WWW_AUTHENTICATE,
-        HeaderValue::from_static("Bearer realm=\"brevikey\""),
+        HeaderValue::from_str(&value)
+            .unwrap_or_else(|_| HeaderValue::from_static("Bearer realm=\"brevikey\"")),
     );
     r
 }
@@ -67,7 +92,10 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
         })
         .map(|s| s.trim().to_string());
     let Some(token) = token else {
-        return Err(unauthorized("missing Authorization header: Bearer <token>"));
+        return Err(unauthorized(
+            "missing Authorization header: Bearer <token>",
+            &oauth::resource_metadata_url(state, headers),
+        ));
     };
     let vault = state.handler.vault.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -81,7 +109,10 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
         Ok(None) => {
             // Slows down brute-force attempts.
             tokio::time::sleep(Duration::from_millis(500)).await;
-            Err(unauthorized("invalid token"))
+            Err(unauthorized(
+                "invalid token",
+                &oauth::resource_metadata_url(state, headers),
+            ))
         }
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()),
     }
@@ -277,6 +308,199 @@ mod tests {
         )
     }
 
+    /// Raw request: returns status, `Location` header and body text.
+    async fn raw(app: &Router, req: Request<Body>) -> (StatusCode, String, String) {
+        let resp = app.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let loc = resp
+            .headers()
+            .get("location")
+            .map(|v| v.to_str().unwrap().to_string())
+            .unwrap_or_default();
+        let www = resp
+            .headers()
+            .get("www-authenticate")
+            .map(|v| v.to_str().unwrap().to_string());
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body = String::from_utf8_lossy(&bytes).to_string();
+        (
+            status,
+            if loc.is_empty() {
+                www.unwrap_or_default()
+            } else {
+                loc
+            },
+            body,
+        )
+    }
+
+    fn form(path: &str, pairs: &[(&str, &str)]) -> Request<Body> {
+        let body = url::form_urlencoded::Serializer::new(String::new())
+            .extend_pairs(pairs)
+            .finish();
+        Request::post(path)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(Body::from(body))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn oauth_connector_flow() {
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+        use sha2::{Digest, Sha256};
+        let dir = tempfile::tempdir().unwrap();
+        let v = Vault::init_with_kdf(
+            &dir.path().join("v.bkv"),
+            "master-pw",
+            KdfParams::new_insecure_for_tests(),
+        )
+        .unwrap();
+        let app = router(AppState {
+            handler: McpHandler::new(v),
+            allow_browser_origins: false,
+            public_url: Some("https://keys.example.com".into()),
+            codes: Default::default(),
+        });
+        let get = |p: &str| Request::get(p).body(Body::empty()).unwrap();
+
+        // Discovery: the 401 points to the metadata, which points to this server.
+        let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+        let r = raw(
+            &app,
+            Request::post("/mcp")
+                .body(Body::from(list.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::UNAUTHORIZED);
+        assert!(r.1.contains(
+            r#"resource_metadata="https://keys.example.com/.well-known/oauth-protected-resource""#
+        ));
+        let (_, _, b) = raw(&app, get("/.well-known/oauth-protected-resource")).await;
+        let prm: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(prm["resource"], "https://keys.example.com/mcp");
+        let (_, _, b) = raw(&app, get("/.well-known/oauth-authorization-server")).await;
+        let asm: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(asm["token_endpoint"], "https://keys.example.com/token");
+
+        // Registration.
+        let cb = "https://claude.ai/api/mcp/auth_callback";
+        let reg = Request::post("/register")
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({"redirect_uris": [cb], "client_name": "Claude"}).to_string(),
+            ))
+            .unwrap();
+        let (s, _, b) = raw(&app, reg).await;
+        assert_eq!(s, StatusCode::CREATED);
+        let client_id = serde_json::from_str::<Value>(&b).unwrap()["client_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let bad = Request::post("/register")
+            .body(Body::from(
+                json!({"redirect_uris": ["http://evil.example/cb"]}).to_string(),
+            ))
+            .unwrap();
+        assert_eq!(raw(&app, bad).await.0, StatusCode::BAD_REQUEST);
+
+        // Consent page; a redirect URI that wasn't registered gets an error page, no redirect.
+        let verifier = "a-long-random-verifier-string-that-is-over-43-chars";
+        let challenge = B64.encode(Sha256::digest(verifier.as_bytes()));
+        let q = |redirect: &str| {
+            url::form_urlencoded::Serializer::new(String::new())
+                .extend_pairs([
+                    ("response_type", "code"),
+                    ("client_id", client_id.as_str()),
+                    ("redirect_uri", redirect),
+                    ("code_challenge", challenge.as_str()),
+                    ("code_challenge_method", "S256"),
+                    ("state", "st\"<x>"),
+                ])
+                .finish()
+        };
+        let (s, _, page) = raw(&app, get(&format!("/authorize?{}", q(cb)))).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(page.contains("Connect claude.ai to BreviKey"));
+        assert!(page.contains("st&quot;&lt;x&gt;"), "state must be escaped");
+        let evil = q("https://evil.example/cb");
+        let (s, loc, _) = raw(&app, get(&format!("/authorize?{evil}"))).await;
+        assert_eq!((s, loc.is_empty()), (StatusCode::BAD_REQUEST, true));
+
+        let consent = |pw: &str, action: &str| {
+            form(
+                "/authorize",
+                &[
+                    ("response_type", "code"),
+                    ("client_id", &client_id),
+                    ("redirect_uri", cb),
+                    ("code_challenge", &challenge),
+                    ("code_challenge_method", "S256"),
+                    ("state", "s1"),
+                    ("password", pw),
+                    ("access", "read"),
+                    ("action", action),
+                ],
+            )
+        };
+        let (s, _, page) = raw(&app, consent("wrong", "allow")).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(page.contains("Wrong master password"));
+        let (_, loc, _) = raw(&app, consent("", "deny")).await;
+        assert!(
+            loc.starts_with(cb) && loc.contains("error=access_denied") && loc.contains("state=s1")
+        );
+        let (s, loc, _) = raw(&app, consent("master-pw", "allow")).await;
+        assert!(s.is_redirection());
+        let code = url::Url::parse(&loc)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .unwrap()
+            .1
+            .to_string();
+
+        // Exchange: a wrong verifier fails and burns the code.
+        let exchange = |code: &str, verifier: &str| {
+            form(
+                "/token",
+                &[
+                    ("grant_type", "authorization_code"),
+                    ("code", code),
+                    ("redirect_uri", cb),
+                    ("client_id", &client_id),
+                    ("code_verifier", verifier),
+                ],
+            )
+        };
+        let (s, _, _) = raw(&app, exchange(&code, "wrong-verifier")).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        let (s, loc, _) = raw(&app, consent("master-pw", "allow")).await;
+        assert!(s.is_redirection());
+        let code = url::Url::parse(&loc)
+            .unwrap()
+            .query_pairs()
+            .find(|(k, _)| k == "code")
+            .unwrap()
+            .1
+            .to_string();
+        let (s, _, b) = raw(&app, exchange(&code, verifier)).await;
+        assert_eq!(s, StatusCode::OK);
+        let tok: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(tok["scope"], "read");
+        let access = tok["access_token"].as_str().unwrap();
+        assert_eq!(
+            raw(&app, exchange(&code, verifier)).await.0,
+            StatusCode::BAD_REQUEST,
+            "codes are single-use"
+        );
+
+        // The token works on /mcp with the chosen (read) scope.
+        let (s, b) = send(&app, Some(access), false, list).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(b["result"]["tools"].as_array().unwrap().len(), 2);
+    }
+
     #[test]
     fn auto_backup_skips_unconfigured_and_unchanged() {
         let dir = tempfile::tempdir().unwrap();
@@ -321,6 +545,8 @@ mod tests {
         let app = router(AppState {
             handler: handler.clone(),
             allow_browser_origins: false,
+            public_url: None,
+            codes: Default::default(),
         });
 
         let list = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
@@ -377,6 +603,8 @@ mod tests {
         let open = router(AppState {
             handler,
             allow_browser_origins: true,
+            public_url: None,
+            codes: Default::default(),
         });
         assert_eq!(send(&open, Some(&ro), true, get).await.0, StatusCode::OK);
     }
