@@ -818,7 +818,7 @@ impl BreviKeyApp {
             hostname,
             bucket: cloudflare::DEFAULT_BUCKET.into(),
             local_port: cloudflare::DEFAULT_PORT,
-            access: true,
+            access: false,
         };
         self.busy = true;
         self.cf_log.clear();

@@ -21,8 +21,12 @@ pub struct SetupArgs {
     /// Full public hostname, e.g. keys.mydomain.com.
     #[arg(long)]
     hostname: Option<String>,
-    /// Don't protect with Cloudflare Access (BreviKey token only).
+    /// Also put Cloudflare Access (a Service Token) in front of the server. Agents then
+    /// need its headers too, and apps that sign in other than claude.ai can't connect.
     #[arg(long)]
+    access: bool,
+    /// The default since 0.6.0; kept so older scripts still work.
+    #[arg(long, hide = true)]
     no_access: bool,
     /// Only create the vault, without setting up Cloudflare.
     #[arg(long)]
@@ -491,7 +495,7 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
                 hostname,
                 bucket: args.bucket,
                 local_port: args.port,
-                access: !args.no_access,
+                access: args.access && !args.no_access,
             };
             let res = api.run_setup(&opts, |m| eprintln!("  • {m}"))?;
             (Some(res.cloud), res.backup)
@@ -613,6 +617,9 @@ pub fn print_connection(
             "url": conn.url,
             "public": conn.public,
             "command": conn.claude_command(),
+            "codex": conn.codex_config(),
+            "gemini": conn.gemini_command(),
+            "antigravity": conn.antigravity_config(),
             "config": conn.config(),
         });
         if let Some((info, plain)) = token {
@@ -628,17 +635,31 @@ pub fn print_connection(
             info.name, info.scope
         );
     }
+    let pretty = |v: &serde_json::Value| serde_json::to_string_pretty(v).unwrap_or_default();
+    println!("\nURL for apps that sign in (claude.ai, ChatGPT: add a custom connector):\n");
+    println!("  {}\n", conn.url);
     println!(
-        "\n{}, add the MCP server to Claude Code with:\n",
+        "{}, with this token:\n",
         if conn.public {
-            "On each remote machine"
+            "Or on each machine"
         } else {
-            "On this machine"
+            "Or on this machine"
         }
     );
-    println!("  {}\n", conn.claude_command());
-    println!("Generic JSON config (Cursor, Claude Desktop, etc.):\n");
-    println!("{}\n", serde_json::to_string_pretty(&conn.config())?);
+    println!("Claude Code:\n\n  {}\n", conn.claude_command());
+    println!(
+        "Codex (add to ~/.codex/config.toml):\n\n{}\n",
+        conn.codex_config()
+    );
+    println!("Gemini CLI:\n\n  {}\n", conn.gemini_command());
+    println!(
+        "Antigravity (~/.gemini/config/mcp_config.json):\n\n{}\n",
+        pretty(&conn.antigravity_config())
+    );
+    println!(
+        "Others (Cursor, Claude Desktop…):\n\n{}\n",
+        pretty(&conn.config())
+    );
     if let Some(w) = conn.warning() {
         println!("Warning: {w}\n");
     }
