@@ -38,7 +38,8 @@ you never paste a key into a chat again.
 ## Why BreviKey
 
 - **Zero install on remote machines.** Just add the MCP server; works with Claude Code, Cursor,
-  Claude Desktop or any HTTP MCP client, and as a claude.ai custom connector (OAuth sign-in).
+  Claude Desktop, Codex, Gemini, Antigravity or any HTTP MCP client, and as a claude.ai or ChatGPT
+  custom connector (sign in with the master password).
 - **Real encryption.** Argon2id + XChaCha20-Poly1305 in a single file. Backups are encrypted
   before they leave.
 - **Any private value.** API keys, tokens, usernames, IDs… up to 4000 characters each, with a
@@ -51,7 +52,7 @@ you never paste a key into a chat again.
 ## Fixed URL
 
 Without a domain, the URL changes every time you start the server. With a domain on Cloudflare
-it stays fixed and is also protected by Cloudflare Access:
+it stays fixed, and claude.ai or ChatGPT can connect to it as a custom connector:
 
 ```bash
 brevikey setup            # once: sign in to Cloudflare and pick the domain

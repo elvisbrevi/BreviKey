@@ -123,6 +123,46 @@ impl Connection {
         )
     }
 
+    /// Codex CLI (`~/.codex/config.toml`): `codex mcp add` can't set extra headers.
+    pub fn codex_config(&self) -> String {
+        // JSON string escapes are valid TOML basic strings.
+        let q = |s: &str| serde_json::Value::from(s).to_string();
+        let headers: Vec<String> = self
+            .headers
+            .iter()
+            .map(|(k, v)| format!("{} = {}", q(k), q(v)))
+            .collect();
+        format!(
+            "[mcp_servers.brevikey]\nurl = {}\nhttp_headers = {{ {} }}",
+            q(&self.url),
+            headers.join(", ")
+        )
+    }
+
+    /// Gemini CLI command.
+    pub fn gemini_command(&self) -> String {
+        let flags: String = self
+            .headers
+            .iter()
+            .map(|(k, v)| format!(" -H \"{k}: {v}\""))
+            .collect();
+        format!(
+            "gemini mcp add -s user -t http brevikey {}{flags}",
+            self.url
+        )
+    }
+
+    /// Antigravity (`~/.gemini/config/mcp_config.json`).
+    pub fn antigravity_config(&self) -> serde_json::Value {
+        let mut c = self.config();
+        let server = &mut c["mcpServers"]["brevikey"];
+        server["serverUrl"] = server["url"].take();
+        let server = server.as_object_mut().expect("object");
+        server.remove("url");
+        server.remove("type");
+        c
+    }
+
     /// `mcpServers` config for other clients (Cursor, Claude Desktop…).
     pub fn config(&self) -> serde_json::Value {
         let headers: serde_json::Map<String, serde_json::Value> = self
@@ -342,6 +382,21 @@ mod tests {
             c.config()["mcpServers"]["brevikey"]["url"],
             "https://keys.example.com/mcp"
         );
+        let plain = Connection::new("https://keys.example.com", "bk_x", None);
+        assert_eq!(
+            plain.codex_config(),
+            "[mcp_servers.brevikey]\nurl = \"https://keys.example.com/mcp\"\n\
+             http_headers = { \"Authorization\" = \"Bearer bk_x\" }"
+        );
+        assert_eq!(
+            plain.gemini_command(),
+            "gemini mcp add -s user -t http brevikey https://keys.example.com/mcp \
+             -H \"Authorization: Bearer bk_x\""
+        );
+        let ag = &plain.antigravity_config()["mcpServers"]["brevikey"];
+        assert_eq!(ag["serverUrl"], "https://keys.example.com/mcp");
+        assert!(ag.get("url").is_none() && ag.get("type").is_none());
+        assert_eq!(ag["headers"]["Authorization"], "Bearer bk_x");
         for local in [
             "http://127.0.0.1:7878/mcp",
             "http://[::1]:7878",

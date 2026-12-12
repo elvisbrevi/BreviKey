@@ -82,6 +82,10 @@ fn unauthorized(msg: &str, resource_metadata: &str) -> Response {
     r
 }
 
+/// `bk_` + 32 random bytes in unpadded base64url.
+const TOKEN_LEN: usize = 3 + 43;
+static TOKEN_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
 async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Response> {
     let token = headers
         .get(header::AUTHORIZATION)
@@ -97,6 +101,24 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
             &oauth::resource_metadata_url(state, headers),
         ));
     };
+    // Each check re-reads and decrypts the vault: reject what can't be a token for free, and
+    // check a few at a time so a flood of bad tokens can't hold the vault.
+    let well_formed = token.len() == TOKEN_LEN
+        && token.starts_with(brevikey_core::vault::TOKEN_PREFIX)
+        && token[3..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !well_formed {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        return Err(unauthorized(
+            "invalid token",
+            &oauth::resource_metadata_url(state, headers),
+        ));
+    }
+    let _turn = TOKEN_CHECKS
+        .acquire()
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())?;
     let vault = state.handler.vault.clone();
     let res = tokio::task::spawn_blocking(move || {
         let mut v = vault.lock().unwrap_or_else(|p| p.into_inner());
@@ -119,10 +141,16 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
 }
 
 async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    // Browsers are refused (DNS rebinding), except claude.ai's connector backend.
-    let claude = headers
-        .get(header::ORIGIN)
-        .is_some_and(|o| o == "https://claude.ai" || o == "https://claude.com");
+    // Browsers are refused (DNS rebinding), except the connector backends of claude.ai and ChatGPT.
+    let claude = headers.get(header::ORIGIN).is_some_and(|o| {
+        [
+            "https://claude.ai",
+            "https://claude.com",
+            "https://chatgpt.com",
+        ]
+        .iter()
+        .any(|a| o == a)
+    });
     if headers.contains_key(header::ORIGIN) && !claude && !state.allow_browser_origins {
         return (
             StatusCode::FORBIDDEN,

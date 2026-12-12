@@ -83,7 +83,8 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
                 .iter()
                 .filter(|(m, pp, _)| m == "POST" && pp == "/accounts/acc1/access/apps")
                 .enumerate()
-                .map(|(i, x)| json!({"id": format!("app{}", i + 1), "domain": x.2["domain"]}))
+                .map(|(i, x)| json!({"id": format!("app{}", i + 1), "domain": x.2["domain"], "name": x.2["name"]}))
+                .chain([json!({"id": "mine", "domain": "keys.example.com", "name": "My own Access app"})])
                 .collect();
             ok(json!(r))
         }
@@ -138,6 +139,7 @@ async fn handler(State(log): State<Log>, req: Request) -> impl IntoResponse {
             ok(json!({"id": format!("app{n}")}))
         }
         ("DELETE", "/user/tokens/old1") => ok(json!({"id": "old1"})),
+        ("DELETE", p) if p.starts_with("/accounts/acc1/access/") => ok(json!({})),
         ("GET", _) => ok(json!([])),
         _ => (
             StatusCode::NOT_FOUND,
@@ -241,6 +243,17 @@ async fn setup_against_mock_api() {
         let r2 = api.run_setup(&opts, |_| {}).unwrap();
         assert_eq!(r2.cloud.cf_access_client_id.as_deref(), Some("cid.access"));
         assert_eq!(r2.cloud.cf_access_client_secret.as_deref(), Some("rotated"));
+        // Third pass without Access: removes what the earlier ones created.
+        let r3 = api
+            .run_setup(
+                &SetupOptions {
+                    access: false,
+                    ..opts
+                },
+                |_| {},
+            )
+            .unwrap();
+        assert!(r3.cloud.cf_access().is_none());
         (r, steps)
     })
     .await
@@ -309,4 +322,16 @@ async fn setup_against_mock_api() {
     assert_eq!(count("PUT", "/accounts/acc1/access/policies/pol1"), 1);
     assert_eq!(count("POST", "/accounts/acc1/access/apps"), 2);
     assert_eq!(count("PUT", "/accounts/acc1/access/apps/app2"), 1);
+    // The run without Access deletes both apps, the 3 policies and the Service Token.
+    for p in [
+        "/accounts/acc1/access/apps/app1",
+        "/accounts/acc1/access/apps/app2",
+        "/accounts/acc1/access/policies/pol1",
+        "/accounts/acc1/access/policies/pol2",
+        "/accounts/acc1/access/policies/pol3",
+        "/accounts/acc1/access/service_tokens/st1",
+    ] {
+        assert_eq!(count("DELETE", p), 1, "{p}");
+    }
+    assert_eq!(count("DELETE", "/accounts/acc1/access/apps/mine"), 0);
 }

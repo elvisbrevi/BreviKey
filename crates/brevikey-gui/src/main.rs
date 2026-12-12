@@ -818,7 +818,7 @@ impl BreviKeyApp {
             hostname,
             bucket: cloudflare::DEFAULT_BUCKET.into(),
             local_port: cloudflare::DEFAULT_PORT,
-            access: true,
+            access: false,
         };
         self.busy = true;
         self.cf_log.clear();
@@ -1103,9 +1103,14 @@ impl BreviKeyApp {
         let mut col = div()
             .v_flex()
             .gap_3()
-            .child(div().text_xl().font_weight(FontWeight::BOLD).child("Remote access for agents"))
+            .child(
+                div()
+                    .text_xl()
+                    .font_weight(FontWeight::BOLD)
+                    .child("Remote access for agents"),
+            )
             .child(div().text_sm().text_color(muted).child(
-                "Sets up everything in your Cloudflare account: tunnel, domain, Access and R2 backups. \
+                "Sets up everything in your Cloudflare account: tunnel, domain and R2 backups. \
                  Other machines don't need to install anything.",
             ));
 

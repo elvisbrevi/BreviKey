@@ -624,6 +624,43 @@ impl CfApi {
         Ok((s(&v, "id")?, s(&v, "client_id")?, s(&v, "client_secret")?))
     }
 
+    /// Deletes what [`Self::ensure_access_app`] and the Service Token created for `hostname`,
+    /// matched by BreviKey's names so Access you set up yourself is left alone. A token without
+    /// Access permissions means there's nothing of ours to remove. Returns how many were deleted.
+    pub fn remove_access(&self, account_id: &str, hostname: &str) -> Result<usize> {
+        let base = format!("/accounts/{account_id}/access");
+        let apps = [
+            format!("BreviKey ({hostname})"),
+            format!("BreviKey ({hostname}) sign-in"),
+        ];
+        let ours = format!("BreviKey {hostname}");
+        let named = |x: &Value| {
+            x["name"].as_str().is_some_and(|n| {
+                apps.iter().any(|a| a == n) || n == ours || n.starts_with(&format!("{ours} "))
+            })
+        };
+        // Applications first: Cloudflare won't delete a policy or token that one still uses.
+        let mut n = 0;
+        for kind in ["apps", "policies", "service_tokens"] {
+            let list: Vec<Value> = match self.list(&format!("{base}/{kind}")) {
+                Err(Error::CloudApi { status: 403, .. }) if n == 0 => return Ok(0),
+                r => r?,
+            };
+            for id in list
+                .iter()
+                .filter(|x| named(x))
+                .filter_map(|x| x["id"].as_str())
+            {
+                match self.call("DELETE", &format!("{base}/{kind}/{id}"), None) {
+                    Ok(_) => n += 1,
+                    Err(Error::CloudApi { status: 404, .. }) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(n)
+    }
+
     /// Creates or updates a reusable Access policy by name. Returns its id.
     fn upsert_policy(&self, account_id: &str, body: Value) -> Result<String> {
         let base = format!("/accounts/{account_id}/access/policies");
@@ -663,7 +700,8 @@ impl CfApi {
         let apps: Vec<Value> = self.list(&base)?;
         let existing = apps
             .iter()
-            .find(|a| a["domain"] == domain)
+            // By name too: an Access app the user made for the same domain isn't ours.
+            .find(|a| a["domain"] == domain && a["name"] == name)
             .and_then(|a| a["id"].as_str());
         let v = match existing {
             Some(id) => self.call("PUT", &format!("{base}/{id}"), Some(body))?,
@@ -813,6 +851,19 @@ impl CfApi {
             cf_access_client_secret: None,
             local_port: opts.local_port,
         };
+        if !opts.access {
+            // The server's own tokens (and OAuth) protect it; Access from an earlier setup goes.
+            // If that fails, stop: saving the setup without its Service Token would lock agents out.
+            let n = self.remove_access(a, &opts.hostname).map_err(|e| {
+                Error::Cloud(format!(
+                    "couldn't remove the Cloudflare Access protection of an earlier setup ({e}); \
+                     run the wizard again, or use `--access` to keep it"
+                ))
+            })?;
+            if n > 0 {
+                progress("Removed the Cloudflare Access protection of an earlier setup");
+            }
+        }
         if opts.access {
             progress("Protecting with Cloudflare Access (Service Token)…");
             let (st_id, cid, secret) = self

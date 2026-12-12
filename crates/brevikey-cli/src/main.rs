@@ -773,6 +773,9 @@ fn server_cmd(cmd: ServerCmd, path: &std::path::Path, j: bool) -> Result<()> {
                     "public": conn.public,
                     "pid": info.pid,
                     "command": conn.claude_command(),
+                    "codex": conn.codex_config(),
+                    "gemini": conn.gemini_command(),
+                    "antigravity": conn.antigravity_config(),
                     "config": conn.config(),
                     "restart_needed": restart,
                 }));

@@ -47,7 +47,7 @@ Show the command again any time with `brevikey server command` or, in the deskto
   guarantees for these tunnels and limits how many can be created in a row from the same IP.
 - **With a domain on Cloudflare** (recommended): run
   `brevikey setup --hostname keys.your-domain.com` once. From then on the URL is **fixed and
-  unique** to that server, and it is also protected by Cloudflare Access.
+  unique** to that server.
 
 The command only changes if the URL changes or you revoke the `server` token.
 To serve it locally only, without a tunnel: `BREVIKEY_NO_TUNNEL=1 brevikey server on`.
@@ -75,7 +75,6 @@ brevikey setup
    - an R2 bucket for backups (and uploads the first one; also without a domain),
    - a Cloudflare Tunnel pointing to `localhost:7878`,
    - the subdomain's DNS record,
-   - a Cloudflare Access application with a Service Token.
 4. Downloads `cloudflared` if you don't have it (checking its SHA-256 against the one GitHub publishes).
 
 Then start the server with `brevikey server on` (it brings the tunnel up too): it shows you the
@@ -90,7 +89,9 @@ automatically when you create the vault.
 | ![Remote access](gui-remote-access.png) | ![MCP server](gui-mcp-server.png) |
 
 For agents or scripts: `brevikey setup --cf-token … --hostname keys.your-domain.com`.
-Use `--no-access` to skip Cloudflare Access, or `--local-only` to create only the vault.
+Use `--access` to also put Cloudflare Access (a Service Token) in front of the server: agents then
+need its headers too, and of the apps that sign in only claude.ai can still connect. Use
+`--local-only` to create only the vault.
 
 ## Repository layout
 
@@ -195,21 +196,25 @@ brevikey token revoke laptop
 MCP tools: `list_secrets`, `get_secret`, and with write permission `add_secret`,
 `update_secret` and `delete_secret`.
 
-### As a claude.ai custom connector
+### Connecting agents and apps
 
-claude.ai (web, desktop and mobile) can't send custom headers, so it signs in with OAuth instead.
-With a domain set up by `brevikey setup`:
+`brevikey server command` (or `brevikey connect <name>`, with a token per machine) starts with the
+**URL** and then gives the setup for Claude Code, Codex, Gemini CLI, Antigravity and any client that
+takes an `mcpServers` JSON (Cursor, Claude Desktop…).
 
-1. In claude.ai: *Settings → Connectors → Add custom connector*, URL `https://keys.your-domain.com/mcp`.
-2. Click *Connect*: a BreviKey page asks for your **master password** and whether the connector may
-   only read or also add and edit secrets. Approve it.
-3. A token named `claude.ai connector …` appears in `brevikey token list`; revoke it there to
-   disconnect claude.ai.
+**Apps that sign in** (claude.ai and ChatGPT, on web, desktop and mobile) only need the URL:
 
-The setup's Cloudflare Access rules let Anthropic's published IP ranges through to the server
-(the OAuth token still protects it) and leave only the consent page (`/authorize`) open, which
-asks for the master password. Installs set up before 0.5.0: run `brevikey setup` again (it rotates
-the Access Service Token, so reconnect your other machines with `brevikey server command`).
+- claude.ai: *Settings → Connectors → Add custom connector*.
+- ChatGPT: *Plugins → + → Add custom MCP server* (developer mode).
+
+Click *Connect*: a BreviKey page asks for your **master password** and whether the app may only
+read or also add and edit secrets. Each connection is a token named `<site> connector …` in
+`brevikey token list`; revoke it there to disconnect that app.
+
+The server is protected by its tokens: the master password to get one through the sign-in page
+(one check at a time), and a 256-bit random token on every request. Installs set up before 0.6.0
+with Cloudflare Access: run `brevikey setup` again to remove it, then connect your machines with
+`brevikey server command`.
 
 ### Running it as a service (systemd)
 

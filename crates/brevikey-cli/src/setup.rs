@@ -21,8 +21,12 @@ pub struct SetupArgs {
     /// Full public hostname, e.g. keys.mydomain.com.
     #[arg(long)]
     hostname: Option<String>,
-    /// Don't protect with Cloudflare Access (BreviKey token only).
+    /// Also put Cloudflare Access (a Service Token) in front of the server. Agents then
+    /// need its headers too, and apps that sign in other than claude.ai can't connect.
     #[arg(long)]
+    access: bool,
+    /// The default since 0.6.0; kept so older scripts still work (ignored).
+    #[arg(long, hide = true)]
     no_access: bool,
     /// Only create the vault, without setting up Cloudflare.
     #[arg(long)]
@@ -484,14 +488,14 @@ pub fn run(args: SetupArgs, path: &Path, j: bool) -> Result<()> {
     step(3, total, "Domain");
     let (cloud, backup) = match choose_domain(&api, login.as_ref(), args.hostname.as_deref())? {
         Some((zone, hostname)) => {
-            eprintln!("Setting up {hostname} (R2, tunnel, DNS, Access)");
+            eprintln!("Setting up {hostname} (R2, tunnel, DNS)");
             let opts = SetupOptions {
                 account_id: zone.account_id.clone(),
                 zone,
                 hostname,
                 bucket: args.bucket,
                 local_port: args.port,
-                access: !args.no_access,
+                access: args.access,
             };
             let res = api.run_setup(&opts, |m| eprintln!("  • {m}"))?;
             (Some(res.cloud), res.backup)
@@ -613,6 +617,9 @@ pub fn print_connection(
             "url": conn.url,
             "public": conn.public,
             "command": conn.claude_command(),
+            "codex": conn.codex_config(),
+            "gemini": conn.gemini_command(),
+            "antigravity": conn.antigravity_config(),
             "config": conn.config(),
         });
         if let Some((info, plain)) = token {
@@ -628,17 +635,34 @@ pub fn print_connection(
             info.name, info.scope
         );
     }
-    println!(
-        "\n{}, add the MCP server to Claude Code with:\n",
-        if conn.public {
-            "On each remote machine"
+    let pretty = |v: &serde_json::Value| serde_json::to_string_pretty(v).unwrap_or_default();
+    if conn.public {
+        // With Access headers only Anthropic's servers get through (see `setup --access`).
+        let apps = if conn.headers.len() > 1 {
+            "claude.ai"
         } else {
-            "On this machine"
-        }
+            "claude.ai, ChatGPT"
+        };
+        println!("\nURL for apps that sign in ({apps}: add a custom connector):\n");
+        println!("  {}\n", conn.url);
+        println!("Or on each machine, with this token:\n");
+    } else {
+        println!("\nOn this machine, with this token:\n");
+    }
+    println!("Claude Code:\n\n  {}\n", conn.claude_command());
+    println!(
+        "Codex (add to ~/.codex/config.toml):\n\n{}\n",
+        conn.codex_config()
     );
-    println!("  {}\n", conn.claude_command());
-    println!("Generic JSON config (Cursor, Claude Desktop, etc.):\n");
-    println!("{}\n", serde_json::to_string_pretty(&conn.config())?);
+    println!("Gemini CLI:\n\n  {}\n", conn.gemini_command());
+    println!(
+        "Antigravity (~/.gemini/config/mcp_config.json):\n\n{}\n",
+        pretty(&conn.antigravity_config())
+    );
+    println!(
+        "Others (Cursor, Claude Desktop…):\n\n{}\n",
+        pretty(&conn.config())
+    );
     if let Some(w) = conn.warning() {
         println!("Warning: {w}\n");
     }
