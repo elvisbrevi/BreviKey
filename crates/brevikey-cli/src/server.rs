@@ -31,16 +31,18 @@ pub struct AppState {
 }
 
 pub fn router(state: AppState) -> Router {
+    // The MCP endpoint answers at /mcp and at the root, for clients given the bare domain.
+    let mcp = || {
+        post(mcp_post)
+            .get(method_not_allowed)
+            .delete(method_not_allowed)
+    };
     Router::new()
-        .route(
-            "/mcp",
-            post(mcp_post)
-                .get(method_not_allowed)
-                .delete(method_not_allowed),
-        )
+        .route("/mcp", mcp())
+        .route("/", mcp())
         .route(
             "/.well-known/oauth-protected-resource",
-            get(oauth::protected_resource),
+            get(oauth::protected_resource_root),
         )
         .route(
             "/.well-known/oauth-protected-resource/mcp",
@@ -86,7 +88,11 @@ fn unauthorized(msg: &str, resource_metadata: &str) -> Response {
 const TOKEN_LEN: usize = 3 + 43;
 static TOKEN_CHECKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Response> {
+async fn authenticate(
+    state: &AppState,
+    headers: &HeaderMap,
+    path: &str,
+) -> Result<Scope, Response> {
     let token = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
@@ -98,7 +104,7 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
     let Some(token) = token else {
         return Err(unauthorized(
             "missing Authorization header: Bearer <token>",
-            &oauth::resource_metadata_url(state, headers),
+            &oauth::resource_metadata_url(state, headers, path),
         ));
     };
     // Each check re-reads and decrypts the vault: reject what can't be a token for free, and
@@ -112,7 +118,7 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
         tokio::time::sleep(Duration::from_millis(500)).await;
         return Err(unauthorized(
             "invalid token",
-            &oauth::resource_metadata_url(state, headers),
+            &oauth::resource_metadata_url(state, headers, path),
         ));
     }
     let _turn = TOKEN_CHECKS
@@ -133,14 +139,19 @@ async fn authenticate(state: &AppState, headers: &HeaderMap) -> Result<Scope, Re
             tokio::time::sleep(Duration::from_millis(500)).await;
             Err(unauthorized(
                 "invalid token",
-                &oauth::resource_metadata_url(state, headers),
+                &oauth::resource_metadata_url(state, headers, path),
             ))
         }
         Err(e) => Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response()),
     }
 }
 
-async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
+async fn mcp_post(
+    State(state): State<AppState>,
+    uri: axum::http::Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     // Browsers are refused (DNS rebinding), except the connector backends of claude.ai and ChatGPT.
     let claude = headers.get(header::ORIGIN).is_some_and(|o| {
         [
@@ -158,7 +169,8 @@ async fn mcp_post(State(state): State<AppState>, headers: HeaderMap, body: Bytes
         )
             .into_response();
     }
-    let scope = match authenticate(&state, &headers).await {
+    let path = if uri.path() == "/mcp" { "/mcp" } else { "" };
+    let scope = match authenticate(&state, &headers, path).await {
         Ok(s) => s,
         Err(r) => return r,
     };
@@ -406,9 +418,22 @@ mod tests {
         .await;
         assert_eq!(r.0, StatusCode::UNAUTHORIZED);
         assert!(r.1.contains(
-            r#"resource_metadata="https://keys.example.com/.well-known/oauth-protected-resource""#
+            r#"resource_metadata="https://keys.example.com/.well-known/oauth-protected-resource/mcp""#
         ));
+        // At the root (claude.ai keeps the bare domain if that's what was typed).
+        let r = raw(
+            &app,
+            Request::post("/")
+                .body(Body::from(list.to_string()))
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(r.0, StatusCode::UNAUTHORIZED);
+        assert!(r.1.ends_with(r#"/.well-known/oauth-protected-resource""#));
         let (_, _, b) = raw(&app, get("/.well-known/oauth-protected-resource")).await;
+        let root: Value = serde_json::from_str(&b).unwrap();
+        assert_eq!(root["resource"], "https://keys.example.com");
+        let (_, _, b) = raw(&app, get("/.well-known/oauth-protected-resource/mcp")).await;
         let prm: Value = serde_json::from_str(&b).unwrap();
         assert_eq!(prm["resource"], "https://keys.example.com/mcp");
         let (_, _, b) = raw(&app, get("/.well-known/oauth-authorization-server")).await;
@@ -531,6 +556,16 @@ mod tests {
         let (s, b) = send(&app, Some(access), false, list).await;
         assert_eq!(s, StatusCode::OK);
         assert_eq!(b["result"]["tools"].as_array().unwrap().len(), 2);
+        // And at the root.
+        let req = Request::post("/")
+            .header("authorization", format!("Bearer {access}"))
+            .body(Body::from(
+                json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}).to_string(),
+            ))
+            .unwrap();
+        let (s, _, b) = raw(&app, req).await;
+        assert_eq!(s, StatusCode::OK);
+        assert!(b.contains("list_secrets"));
     }
 
     #[test]
