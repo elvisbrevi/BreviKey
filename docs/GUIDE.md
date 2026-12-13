@@ -33,7 +33,7 @@ brevikey server on                              # starts the server and gives yo
 On each remote machine, paste the command `server on` printed (nothing else to install):
 
 ```bash
-claude mcp add --transport http brevikey https://….trycloudflare.com/mcp --header "Authorization: Bearer bk_…"
+claude mcp add --scope user --transport http brevikey https://….trycloudflare.com/mcp --header "Authorization: Bearer bk_…"
 ```
 
 Show the command again any time with `brevikey server command` or, in the desktop app, with the
@@ -153,7 +153,7 @@ brevikey rm OPENAI_API_KEY
 ### On the same machine (stdio)
 
 ```bash
-claude mcp add brevikey -e BREVIKEY_PASSWORD=… -- brevikey mcp
+claude mcp add --scope user brevikey -e BREVIKEY_PASSWORD=… -- brevikey mcp
 ```
 
 ### From other machines (HTTP)
@@ -179,7 +179,7 @@ close or lock the app, until you turn it off. `brevikey serve` does the same in 
 `connect` creates a token (`bk_…`) and prints the command ready for the other machine:
 
 ```bash
-claude mcp add --transport http brevikey https://keys.your-domain.com/mcp \
+claude mcp add --scope user --transport http brevikey https://keys.your-domain.com/mcp \
   --header "Authorization: Bearer bk_…"
 ```
 
