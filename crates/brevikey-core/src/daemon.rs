@@ -118,7 +118,7 @@ impl Connection {
             .map(|(k, v)| format!(" --header \"{k}: {v}\""))
             .collect();
         format!(
-            "claude mcp add --transport http brevikey {}{flags}",
+            "claude mcp add --scope user --transport http brevikey {}{flags}",
             self.url
         )
     }
@@ -374,7 +374,7 @@ mod tests {
         assert!(c.public);
         assert_eq!(
             c.claude_command(),
-            "claude mcp add --transport http brevikey https://keys.example.com/mcp \
+            "claude mcp add --scope user --transport http brevikey https://keys.example.com/mcp \
              --header \"Authorization: Bearer bk_x\" --header \"CF-Access-Client-Id: id.access\" \
              --header \"CF-Access-Client-Secret: sec\""
         );

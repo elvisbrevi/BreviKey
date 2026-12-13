@@ -29,7 +29,7 @@ brevikey server on     # starts the server and gives you the command
 On each remote machine, paste the command `server on` gave you. Nothing else to install:
 
 ```bash
-claude mcp add --transport http brevikey https://…/mcp --header "Authorization: Bearer bk_…"
+claude mcp add --scope user --transport http brevikey https://…/mcp --header "Authorization: Bearer bk_…"
 ```
 
 From then on your agents ask for what they need (`list_secrets`, `get_secret`…) and
